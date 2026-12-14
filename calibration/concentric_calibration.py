@@ -92,12 +92,13 @@ def build_residuals(params,
     # Approximate: use current c1, c2 and enforce L = constant
     L = compute_baseline(c1, c2)
     # Penalty: deviation of L from the mean L across frames (here single pair → penalize asymmetry)
-    # For full multi-frame version, pass trajectory arrays
-    conc_penalty = lambda_conc * (L - compute_baseline(c1, c2))
-    residuals.append(conc_penalty)
+    # ↓↓↓ SIMPLIFIED CONCENTRIC CONSTRAINT LIVES HERE ↓↓↓
+    mid = (c1 + c2) / 2.0
+    residuals.append(lambda_conc * (c1[0] - mid[0] - (mid[0] - c2[0])))  # x symmetry
+    residuals.append(lambda_conc * (c1[1] - mid[1] - (mid[1] - c2[1])))  # y symmetry
+    residuals.append(lambda_conc * compute_baseline(c1, c2))              # L constant
 
     return np.array(residuals)
-
 
 
 def calibrate_concentric(c1_init, a1_init, c2_init, a2_init,
@@ -142,3 +143,7 @@ def calibrate_concentric(c1_init, a1_init, c2_init, a2_init,
     print(f"  LM success    : {result.success}")
 
     return c1, a1, c2, a2, L
+
+
+
+
