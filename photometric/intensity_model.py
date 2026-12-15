@@ -219,7 +219,8 @@ def apply_intensity_correction(img_bgr, l_smooth, delta_l_map):
     # Ratio: (l̃ + Δl̃) / l̃  — clamp l̃ to avoid division by zero
     l_safe  = np.clip(l_smooth, 1e-6, None)
     ratio   = np.abs((l_smooth + delta_l_map) / l_safe)   # (H,W)
-    ratio   = np.clip(ratio, 0.0, 3.0)   # safety: max 3x brightness change
+    # In apply_intensity_correction()
+    ratio = np.clip(ratio, 0.5, 1.5)   # max ±50% correction, not 3x
 
     # Apply ratio to each BGR channel
     img_f   = img_bgr.astype(np.float64)
@@ -234,7 +235,6 @@ def apply_intensity_correction(img_bgr, l_smooth, delta_l_map):
 # ───────────────────────────────────────────────────────────────────────────
 # MAIN FUNCTION — full intensity compensation pipeline
 # ───────────────────────────────────────────────────────────────────────────
-
 def intensity_compensation(img1_bgr, img2_bgr,
                            center1, coeffs1,
                            center2, coeffs2,
@@ -242,78 +242,79 @@ def intensity_compensation(img1_bgr, img2_bgr,
                            sh_order=3,
                            sample_step=10,
                            lp_kernel=101):
-    """
-    Full intensity compensation: adjust cam1 to match cam2 brightness.
-
-    Args:
-        img1_bgr  : (H,W,3) uint8 BGR — cam1 (target I)
-        img2_bgr  : (H,W,3) uint8 BGR — cam2 (reference I')
-        center1/2 : (2,) optical centers
-        coeffs1/2 : (6,) quintic coefficients
-        mask1/2   : (H,W) uint8 overlap masks
-        sh_order  : SH order (paper uses 3)
-        sample_step: subsample overlap pixels for speed
-        lp_kernel : Gaussian blur kernel size
-
-    Returns:
-        I_c       : (H,W,3) uint8 BGR — intensity-corrected cam1
-        delta_map : (H,W) float64    — Δl̃ correction field (for debug)
-    """
     H, W = img1_bgr.shape[:2]
 
     print("  [1/5] Converting to L*C*h*...")
-    lch1 = srgb_to_lch(img1_bgr)   # (H,W,3)
+    lch1 = srgb_to_lch(img1_bgr)
     lch2 = srgb_to_lch(img2_bgr)
 
     print("  [2/5] Low-pass filtering lightness...")
     l1_smooth, l1_raw = lowpass_lightness(lch1, lp_kernel)
     l2_smooth, _      = lowpass_lightness(lch2, lp_kernel)
 
-    print("  [3/5] Sampling overlap pixels...")
+    print("  [3/5] Sampling CORRESPONDING overlap pixels...")
     # Sample cam1 overlap pixels
     l1_vals, theta1, phi1, px1 = sample_overlap_pixels(
         l1_smooth, mask1, center1, coeffs1, sample_step
     )
-    # Sample cam2 overlap pixels
-    l2_vals, theta2, phi2, px2 = sample_overlap_pixels(
-        l2_smooth, mask2, center2, coeffs2, sample_step
-    )
-    print(f"    cam1 overlap samples: {len(l1_vals)}")
-    print(f"    cam2 overlap samples: {len(l2_vals)}")
+    print(f"    cam1 samples: {len(l1_vals)}")
+
+    # For cam2: corresponding directions = same theta, phi+π
+    from calibration.fisheye_model import project_point
+    phi2_corr   = phi1 + np.pi
+    l2_vals_list = []
+    valid_idx    = []
+
+    for i, (t, p) in enumerate(zip(theta1, phi2_corr)):
+        pt3d = np.array([np.sin(t)*np.cos(p),
+                         np.sin(t)*np.sin(p),
+                         np.cos(t)])
+        px2  = project_point(pt3d, center2, coeffs2)
+        u2, v2 = int(round(px2[0])), int(round(px2[1]))
+        if 0 <= u2 < W and 0 <= v2 < H:
+            l2_vals_list.append(l2_smooth[v2, u2])
+            valid_idx.append(i)
+
+    valid_idx = np.array(valid_idx)
+    l2_vals   = np.array(l2_vals_list)
+    l1_vals   = l1_vals[valid_idx]
+    theta1    = theta1[valid_idx]
+    phi1      = phi1[valid_idx]
+    print(f"    valid corresponding pairs: {len(l1_vals)}")
 
     print("  [4/5] Fitting SH coefficients and solving gains...")
-    # Fit SH coefficients for both images in overlap  (Eq. 9)
-    b,       B1_overlap = expand_intensity(l1_vals, theta1, phi1, sh_order)
-    b_prime, B2_overlap = expand_intensity(l2_vals, theta2, phi2, sh_order)
-    print(f"    b      (cam1): {np.round(b, 3)}")
-    print(f"    b_prime(cam2): {np.round(b_prime, 3)}")
+    # Both fitted at same sphere locations (theta1, phi1)
+    b,       B_overlap = expand_intensity(l1_vals, theta1, phi1, sh_order)
+    b_prime, _         = expand_intensity(l2_vals, theta1, phi1, sh_order)
+    print(f"    b      : {np.round(b, 3)}")
+    print(f"    b_prime: {np.round(b_prime, 3)}")
 
-    # Solve for gains g_m  (Eq. 10)
-    g = fit_gains(b, b_prime, B1_overlap)
+    g = fit_gains(b, b_prime, B_overlap)
     print(f"    gains g: {np.round(g, 4)}")
 
-    print("  [5/5] Computing Δl̃ and applying correction...")
-    # Compute SH basis at ALL pixels of cam1 for Eq. 11
-    # Sample all pixels inside fisheye circle
-    ys_all, xs_all = np.where(
-        cv2.circle(
-            np.zeros((H,W), np.uint8),
-            (int(center1[0]), int(center1[1])),
-            int(min(W,H)/2), 255, -1
-        ) > 0
-    )
-    px_all    = np.stack([xs_all, ys_all], axis=1).astype(np.float64)
-    theta_all, phi_all = pixels_to_sphere(px_all, center1, coeffs1)
-    B_full    = compute_sh_basis(theta_all, phi_all, sh_order)   # (M, n²)
+    print("  [5/5] Applying correction to overlap region only...")
+    # Compute delta only at overlap pixels
+    ys_ov, xs_ov = np.where(mask1 > 0)
+    px_ov        = np.stack([xs_ov, ys_ov], axis=1).astype(np.float64)
+    theta_ov, phi_ov = pixels_to_sphere(px_ov, center1, coeffs1)
+    B_ov         = compute_sh_basis(theta_ov, phi_ov, sh_order)
+    delta_flat   = compute_delta_lightness(g, b, B_ov)
 
-    # Δl̃ at all pixels  (Eq. 11)
-    delta_flat = compute_delta_lightness(g, b, B_full)   # (M,)
-
-    # Place into full image canvas
     delta_map = np.zeros((H, W), dtype=np.float64)
-    delta_map[ys_all, xs_all] = delta_flat
+    delta_map[ys_ov, xs_ov] = delta_flat
 
-    # Apply correction  (Eq. 12)
-    I_c = apply_intensity_correction(img1_bgr, l1_smooth, delta_map)
+    # Apply with tight ratio clamp
+    l_safe  = np.clip(l1_smooth, 1e-6, None)
+    ratio   = np.abs((l1_smooth + delta_map) / l_safe)
+    ratio   = np.clip(ratio, 0.5, 1.5)   # max ±50% change
+
+    # Only apply ratio inside overlap mask
+    ratio_map        = np.ones((H, W), dtype=np.float64)
+    ratio_map[ys_ov, xs_ov] = ratio[ys_ov, xs_ov]
+
+    img_f = img1_bgr.astype(np.float64)
+    for c in range(3):
+        img_f[:, :, c] *= ratio_map
+    I_c = np.clip(img_f, 0, 255).astype(np.uint8)
 
     return I_c, delta_map
