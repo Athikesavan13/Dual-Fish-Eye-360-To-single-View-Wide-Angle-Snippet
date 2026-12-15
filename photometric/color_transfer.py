@@ -255,3 +255,87 @@ def color_transfer(img1_bgr, img2_bgr, pts1, pts2, mask1):
         img1_bgr, M, mask1, pts1, norm_fn, denorm_fn, lch1
     )
     return I_color, M
+
+
+def color_transfer_histogram(img1_bgr, img2_bgr,
+                              center1, coeffs1,
+                              center2, coeffs2,
+                              mask1):
+    """
+    Color transfer using histogram matching at geometric correspondences.
+    More robust than matrix M when cam1/cam2 see opposite directions.
+
+    For each pixel in cam1 overlap ring:
+      1. Find corresponding cam2 pixel via (theta, phi+pi)
+      2. Collect (cam1_color, cam2_color) pairs
+      3. Build per-channel lookup table (histogram matching)
+      4. Apply LUT only in overlap ring with feathering
+    """
+    from calibration.fisheye_model import project_point
+    from photometric.spherical_harmonics import pixels_to_sphere
+
+    H, W = img1_bgr.shape[:2]
+
+    # Sample overlap pixels
+    ys, xs = np.where(mask1 > 0)
+    step   = 5   # sample every 5th pixel for speed
+    ys, xs = ys[::step], xs[::step]
+    pixels1 = np.stack([xs, ys], axis=1).astype(np.float64)
+
+    # Get sphere angles for cam1 overlap pixels
+    theta1, phi1 = pixels_to_sphere(pixels1, center1, coeffs1)
+
+    # Find corresponding cam2 pixels
+    phi2_corr = phi1 + np.pi
+    cam1_colors = []
+    cam2_colors = []
+
+    for i, (t, p2) in enumerate(zip(theta1, phi2_corr)):
+        pt3d = np.array([np.sin(t)*np.cos(p2),
+                         np.sin(t)*np.sin(p2),
+                         np.cos(t)])
+        px2  = project_point(pt3d, center2, coeffs2)
+        u2, v2 = int(round(px2[0])), int(round(px2[1]))
+        if 0 <= u2 < W and 0 <= v2 < H:
+            cam1_colors.append(img1_bgr[ys[i], xs[i]])
+            cam2_colors.append(img2_bgr[v2, u2])
+
+    if len(cam1_colors) < 100:
+        print("  Too few correspondences for histogram matching")
+        return img1_bgr.copy()
+
+    cam1_colors = np.array(cam1_colors, dtype=np.float32)
+    cam2_colors = np.array(cam2_colors, dtype=np.float32)
+    print(f"  Histogram pairs: {len(cam1_colors)}")
+
+    # Per-channel mean+std matching (simple but effective)
+    result = img1_bgr.astype(np.float64).copy()
+    ys_all, xs_all = np.where(mask1 > 0)
+
+    for c in range(3):
+        src_mean, src_std = cam1_colors[:,c].mean(), cam1_colors[:,c].std()+1e-6
+        tgt_mean, tgt_std = cam2_colors[:,c].mean(), cam2_colors[:,c].std()+1e-6
+
+        # Scale factor: how much to shift/scale this channel
+        scale  = tgt_std / src_std
+        shift  = tgt_mean - scale * src_mean
+
+        # Clamp scale to prevent overcorrection
+        scale  = np.clip(scale, 0.5, 2.0)
+        shift  = np.clip(shift, -30, 30)
+
+        print(f"  Channel {c}: scale={scale:.3f}  shift={shift:.3f}")
+
+        # Apply only to overlap pixels
+        vals = result[ys_all, xs_all, c]
+        result[ys_all, xs_all, c] = vals * scale + shift
+
+    result = np.clip(result, 0, 255).astype(np.uint8)
+
+    # Feather boundary
+    mask_f = cv2.GaussianBlur(
+        mask1.astype(np.float32), (101,101), 0
+    )[:,:,np.newaxis] / 255.0
+
+    blended = mask_f * result + (1-mask_f) * img1_bgr
+    return np.clip(blended, 0, 255).astype(np.uint8)

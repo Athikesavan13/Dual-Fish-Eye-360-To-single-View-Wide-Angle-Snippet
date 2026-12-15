@@ -37,9 +37,15 @@ I_c, _ = intensity_compensation(
 print("\nStep 2: Feature matching...")
 pts1, pts2, _, _ = find_correspondences(img1, img2, c1, c2)
 
-# Step 3: color transfer
-print("\nStep 3: Color transfer...")
-I_color, M = color_transfer(I_c, img2, pts1, pts2, mask1)
+# Step 3: color transfer via histogram matching
+print("\nStep 3: Color transfer (histogram matching)...")
+from photometric.color_transfer import color_transfer_histogram
+
+I_color = color_transfer_histogram(
+    I_c, img2,
+    c1, a1, c2, a2,
+    mask1
+)
 
 # Save comparison
 scale = 0.2
