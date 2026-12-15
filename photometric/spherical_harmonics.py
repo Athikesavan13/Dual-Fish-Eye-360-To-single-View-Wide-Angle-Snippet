@@ -218,63 +218,11 @@ def expand_intensity(lightness, theta, phi, order=3):
 #   φ = arctan2(v - v₀, u - u₀)   then shift to [0, 2π]
 # ───────────────────────────────────────────────────────────────────────────
 
-def pixels_to_sphere(pixels, center, coeffs_quintic):
+def pixels_to_sphere(pixels, center, coeffs):
     """
-    Convert pixel coords to sphere angles. Fully vectorized.
-
-    Args:
-        pixels         : (N,2) float — pixel coords (u,v)
-        center         : (2,)  float — optical center (u0,v0)
-        coeffs_quintic : (6,)  float — [a1..a6]
-
-    Returns:
-        theta : (N,) polar angles    [0, π/2]
-        phi   : (N,) azimuth angles  [0, 2π]
+    Pixel -> (theta, phi) using the paper's Eq. (2) model (theta = poly(r)),
+    see calibration/fisheye_model.py.  theta is NOT clipped to pi/2: the lens
+    FOV exceeds a hemisphere and the overlap lies at theta >= pi/2.
     """
-    pixels = np.asarray(pixels, dtype=np.float64)
-    a      = np.asarray(coeffs_quintic, dtype=np.float64)
-    u0, v0 = float(center[0]), float(center[1])
-
-    du = pixels[:, 0] - u0          # (N,) horizontal offset
-    dv = pixels[:, 1] - v0          # (N,) vertical offset
-
-    # Radial distance from optical center (r̃ in paper)
-    r_tilde = np.sqrt(du**2 + dv**2)   # (N,)
-
-    # Azimuth φ = arctan2(dv, du), shifted to [0, 2π]
-    phi = np.arctan2(dv, du)                           # (N,)  -π to π
-    phi = np.where(phi < 0, phi + 2*np.pi, phi)       # (N,)   0 to 2π
-
-    # Newton inversion: find θ such that poly(θ) = r̃
-    # Initial guess: linear approximation  θ ≈ r̃/a₂
-    theta = r_tilde / (a[1] + 1e-8)    # (N,)
-
-    for _ in range(50):   # max 50 Newton iterations
-        t  = theta
-        # f(θ) = polynomial - r̃
-        f  = (a[0]
-              + a[1]*t
-              + a[2]*t**2
-              + a[3]*t**3
-              + a[4]*t**4
-              + a[5]*t**5) - r_tilde
-
-        # f'(θ) = derivative of polynomial
-        df = (a[1]
-              + 2*a[2]*t
-              + 3*a[3]*t**2
-              + 4*a[4]*t**3
-              + 5*a[5]*t**4)
-
-        # Guard: avoid division by near-zero derivative
-        df    = np.where(np.abs(df) < 1e-12, 1e-12, df)
-        step  = f / df
-        theta = theta - step
-
-        if np.max(np.abs(step)) < 1e-7:
-            break
-
-    # Clip to valid upper hemisphere
-    theta = np.clip(theta, 0.0, np.pi / 2.0)
-
-    return theta, phi
+    from calibration.fisheye_model import unproject_pixels
+    return unproject_pixels(pixels, center, coeffs)

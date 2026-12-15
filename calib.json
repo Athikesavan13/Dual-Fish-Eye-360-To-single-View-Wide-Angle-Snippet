@@ -1,35 +1,77 @@
 {
-  "lens1": {
-    "center": [
-      1612.0,
-      1617.0
-    ],
-    "coeffs": [
-      0.0,
-      1002.5976,
-      0.0,
-      34.4474,
-      0.0,
-      -17.8473
-    ]
-  },
-  "lens2": {
-    "center": [
-      1612.0,
-      1617.0
-    ],
-    "coeffs": [
-      0.0,
-      1001.3754,
-      0.0,
-      36.1373,
-      0.0,
-      -23.5128
-    ]
-  },
-  "baseline_L": 0.0,
+  "schema": 3,
+  "model": "paper Eq.2: theta = sum a_i (r/R_NORM)^(i-1)",
+  "R_NORM": 1000.0,
   "image_size": [
     3264,
     3264
-  ]
+  ],
+  "lens1": {
+    "center": [
+      1612.0514056513568,
+      1616.240020854917
+    ],
+    "coeffs": [
+      -0.0006181122276824754,
+      1.0092418450112646,
+      -0.06254938402978893,
+      0.10148690147048335,
+      -0.11520931140286673,
+      0.05181361617107379
+    ],
+    "rms_px": 3.0224459294699484,
+    "n_obs": 78628,
+    "theta_observed_max_rad": 1.570795561381382,
+    "image_circle_radius": 1721.5,
+    "theta_max_rad": 1.8407286777785659,
+    "fov_deg": 210.93196893081654
+  },
+  "lens2": {
+    "center": [
+      1612.1094154653445,
+      1615.6530498107916
+    ],
+    "coeffs": [
+      -0.0024807825064617783,
+      1.0401737384509044,
+      -0.18661878261982076,
+      0.3106741236241593,
+      -0.26885735442913666,
+      0.09258792667770631
+    ],
+    "rms_px": 3.3156809683306876,
+    "n_obs": 44202,
+    "theta_observed_max_rad": 1.5707963267948961,
+    "image_circle_radius": 1716.5,
+    "theta_max_rad": 1.8500313440861331,
+    "fov_deg": 211.99797596610085
+  },
+  "R_rel_lens1_to_lens2": [
+    [
+      -0.9999779856336078,
+      0.005551255354829091,
+      0.003634805653351919
+    ],
+    [
+      0.005539393291024928,
+      0.9999793257958487,
+      -0.003265440681899448
+    ],
+    [
+      -0.0036528578017089863,
+      -0.0032452341772416238,
+      -0.9999880624712556
+    ]
+  ],
+  "R_rel_spread_deg": {
+    "median": 0.8401192823433442,
+    "max": 1.6976244285062694,
+    "n_pairs": 97
+  },
+  "cross_lens_check_px": {
+    "n": 55,
+    "median": 13.593328725104973,
+    "p90": 20.23303813010076
+  },
+  "provenance": "DEV STAND-IN: per-lens Eq.2 fit to COLMAP observations; R_rel from COLMAP same-shot poses. WARNING: COLMAP observes only theta<=90 deg, so theta in (90, theta_max] (the overlap ring!) is polynomial EXTRAPOLATION, unverified. Replace with calibration of the real camera, same schema. baseline_L omitted (not measurable from this data)."
 }

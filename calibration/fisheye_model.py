@@ -1,108 +1,82 @@
-# A 3d point projected to hemispherical lens and 
-# screen via icident angle theta with respect to theta
+"""
+Paper Eq. (2):   a1 + a2 r + a3 r^2 + a4 r^3 + a5 r^4 + a6 r^5 = f*theta
 
-# then azimuth nagke pi with respect to the y axis 
-# which is iwth the line from Ps i.e the incident of 
-# 3d pixel on the surface of license
+r is the pixel distance from the image centre (u0, v0); theta is the incident
+angle from the optical axis (Z).  The focal length f is absorbed into the a_i
+(the paper's 8 unknowns per lens = 2 centre + 6 coefficients).
 
-# r_hat + optical centre + azimuth  gives actual u,v in image
+CONVENTION (implementation choice): r is divided by R_NORM before the
+polynomial is evaluated, so the stored a_i are O(1).  theta = sum a_i (r/R_NORM)^(i-1).
+Azimuth phi is measured from the +u axis (the paper measures from the v axis;
+a constant offset that does not affect the model).
 
-
-
-
+Unprojection (pixel -> ray) is a direct polynomial evaluation.
+Projection (ray -> pixel) needs the monotone inverse r(theta): vectorised Newton.
+"""
 import numpy as np
 
-def poly_eval(coeffs, theta):
-    """
-    Evaluate quintic polynomial at theta.
-    coeffs = [a1, a2, a3, a4, a5, a6]
-    r_tilde = a1 + a2*theta + a3*theta^2 + a4*theta^3 + a5*theta^4 + a6*theta^5
-    """
-    a = coeffs
-    t = theta
-    return a[0] + a[1]*t + a[2]*t**2 + a[3]*t**3 + a[4]*t**4 + a[5]*t**5
+R_NORM = 1000.0
 
 
-def poly_deriv_eval(coeffs, theta):
-    """
-    Derivative of quintic polynomial w.r.t. theta.
-    dr_tilde/dtheta = a2 + 2*a3*theta + 3*a4*theta^2 + 4*a5*theta^3 + 5*a6*theta^4
-    """
-    a = coeffs
-    t = theta
-    return a[1] + 2*a[2]*t + 3*a[3]*t**2 + 4*a[4]*t**3 + 5*a[5]*t**4
+def theta_of_r(coeffs, r):
+    x = np.asarray(r, dtype=np.float64) / R_NORM
+    return np.polynomial.polynomial.polyval(x, coeffs)
 
 
+def dtheta_dr(coeffs, r):
+    x = np.asarray(r, dtype=np.float64) / R_NORM
+    d = np.polynomial.polynomial.polyder(coeffs)
+    return np.polynomial.polynomial.polyval(x, d) / R_NORM
+
+
+def r_of_theta(coeffs, theta, iters=40):
+    """Invert theta(r) for r >= 0 (Newton from a linear start; theta(r) is monotone on the lens FOV)."""
+    theta = np.asarray(theta, dtype=np.float64)
+    slope = max(coeffs[1], 1e-6)
+    r = theta * R_NORM / slope
+    for _ in range(iters):
+        f = theta_of_r(coeffs, r) - theta
+        df = dtheta_dr(coeffs, r)
+        df = np.where(np.abs(df) < 1e-9, 1e-9, df)
+        step = f / df
+        r = np.clip(r - step, 0.0, 3 * R_NORM * 3)
+        if np.max(np.abs(step)) < 1e-9:
+            break
+    return r
+
+
+def project_points(points, center, coeffs):
+    """points (N,3) in camera frame -> pixels (N,2)."""
+    P = np.atleast_2d(np.asarray(points, dtype=np.float64))
+    rho = np.hypot(P[:, 0], P[:, 1])
+    theta = np.arctan2(rho, P[:, 2])
+    phi = np.arctan2(P[:, 1], P[:, 0])
+    r = r_of_theta(coeffs, theta)
+    return np.stack([center[0] + r * np.cos(phi), center[1] + r * np.sin(phi)], 1)
+
+
+def unproject_pixels(pixels, center, coeffs):
+    """pixels (N,2) -> (theta (N,), phi (N,) in [0,2pi)). theta is NOT clipped to pi/2."""
+    p = np.atleast_2d(np.asarray(pixels, dtype=np.float64))
+    du, dv = p[:, 0] - center[0], p[:, 1] - center[1]
+    r = np.hypot(du, dv)
+    phi = np.mod(np.arctan2(dv, du), 2 * np.pi)
+    return theta_of_r(coeffs, r), phi
+
+
+def theta_phi_to_ray(theta, phi):
+    return np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)], -1)
+
+
+# ---- backward-compatible single-point wrappers (used by older scripts) ----
 def project_point(point_3d, center, coeffs):
-    """
-    Project a 3D point onto fisheye image plane.
-
-    Args:
-        point_3d : (X, Y, Z) in camera coordinates
-        center   : (u0, v0) optical center in pixels
-        coeffs   : [a1..a6] quintic polynomial coefficients
-
-    Returns:
-        (u, v)   : pixel coordinates
-    """
-    X, Y, Z = point_3d
-    u0, v0 = center
-
-    # Incident angle theta from optical axis (Z-axis)
-    r_3d = np.sqrt(X**2 + Y**2)
-    theta = np.arctan2(r_3d, Z)        # angle from Z-axis
-
-    # Azimuth angle phi in image plane
-    phi = np.arctan2(Y, X)
-
-    # Quintic polynomial: r_tilde = a1 + a2*theta + ... + a6*theta^5
-    r_tilde = poly_eval(coeffs, theta)
-
-    # Back to pixel
-    u = u0 + r_tilde * np.cos(phi)
-    v = v0 + r_tilde * np.sin(phi)
-
-    return np.array([u, v])
+    return project_points(np.asarray(point_3d)[None], center, coeffs)[0]
 
 
-def unproject_point(pixel, center, coeffs, max_iter=50, tol=1e-6):
-    """
-    Unproject a pixel (u,v) to a unit-sphere direction (theta, phi).
-    Inverts the quintic polynomial numerically via Newton's method.
+def unproject_point(pixel, center, coeffs):
+    t, p = unproject_pixels(np.asarray(pixel)[None], center, coeffs)
+    return float(t[0]), float(p[0])
 
-    Args:
-        pixel   : (u, v) pixel coordinates
-        center  : (u0, v0) optical center
-        coeffs  : [a1..a6] quintic polynomial coefficients
-
-    Returns:
-        (theta, phi) : spherical angles in radians
-    """
-    u, v = pixel
-    u0, v0 = center
-
-    # Radial distance from optical center
-    du, dv = u - u0, v - v0
-    r_tilde = np.sqrt(du**2 + dv**2)
-    phi = np.arctan2(dv, du)
-
-    # Newton's method to invert r_tilde = poly(theta)
-    theta = r_tilde / (coeffs[1] + 1e-8)   # linear init guess
-    for _ in range(max_iter):
-        f  = poly_eval(coeffs, theta) - r_tilde
-        df = poly_deriv_eval(coeffs, theta)
-        if abs(df) < 1e-12:
-            break
-        theta -= f / df
-        if abs(f) < tol:
-            break
-
-    return theta, phi
 
 def reprojection_error(point_3d, observed_pixel, center, coeffs):
-    """
-    Euclidean distance between projected point and observed pixel.
-    Used as the per-point cost in calibration.
-    """
-    projected = project_point(point_3d, center, coeffs)
-    return np.linalg.norm(projected - np.array(observed_pixel))
+    return float(np.linalg.norm(project_point(point_3d, center, coeffs) - np.asarray(observed_pixel)))
