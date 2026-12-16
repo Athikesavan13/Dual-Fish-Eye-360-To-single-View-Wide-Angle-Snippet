@@ -1,0 +1,209 @@
+# NOTES_MISTAKES.md — primary log of mistakes and their fixes
+
+Rule for this file: for every mistake record (1) the symptom, (2) the exact code that caused it,
+(3) the exact lines that fixed it, (4) the commit and files touched, (5) how it is checked now.
+Only the causing and fixing lines are quoted. Whole files are shown only as a small diagram.
+Append new entries at the bottom; never delete old ones. Entries marked OPEN are not fixed yet.
+
+Index
+| # | Mistake | Where | Status | Commit |
+|---|---|---|---|---|
+| M1 | Dark band at the equator (SH fit used vignetted rims) | photometric/intensity_model.py | fixed | 19680f2 |
+| M2 | Doubled structures in the overlap (about 1.4 deg theta offset) | calibration + stitching | OPEN, 3c-3e | - |
+| M3 | Lens model inverted: r = poly(theta), paper Eq. 2 is theta = poly(r) | calibration/fisheye_model.py | fixed | 8de1c8f |
+| M4 | Lens 2 mapped with (theta, phi + pi) | photometric/*.py | fixed | 8de1c8f |
+| M5 | Eq. 14 feature vector had an invented 9th term | photometric/color_transfer.py | fixed | c044cf4 |
+| M6 | Eq. 13 used one global M instead of one per query colour | photometric/color_transfer.py | fixed | c044cf4 |
+| M7 | Eq. 5 torsion formula wrong (dead code) | calibration/concentric_calibration.py | not used, left | - |
+| M8 | My own review claims that were wrong | conversation | retracted | - |
+
+---------------------------------------------------------------------------------------------------
+
+## M1. Dark band at the equator caused by my step-2 intensity correction (FIXED)
+
+Symptom. The stage-3b baseline panorama had a soft dark band along the equator. A profile of lens-1
+lightness by polar angle showed the correction darkened lens 1 by 10-26 L* at theta 68-84 deg (where
+lens 1 is the main source) and brightened it by +5..+12 L* near its own rim.
+
+Cause. The overlap region Omega used to fit the spherical-harmonic model (Eq. 9-10) included the
+vignetted rim of BOTH lenses (L* about 52 falling to about 19 in the last few degrees). Lens 2's dark rim
+sits at theta1 74-78 deg, so lens 1 was pulled down to imitate it.
+
+Why I missed it. My metric was the azimuth-profile RMS, which averages over theta, so it could not see a
+theta-dependent artifact. The earlier "5.50 -> 3.50" was true for that metric and hid the defect.
+
+Code that caused it (photometric/intensity_model.py, Omega was only the geometric overlap):
+
+```python
+    px_in2 = rig.sphere_to_px2(d1)
+    r2 = np.hypot(px_in2[:, 0] - rig.c2[0], px_in2[:, 1] - rig.c2[1])
+    in_omega = (r2 < rig.circle2 - 6)          # <- includes the dark rim of both lenses
+    d_om = d1[in_omega]
+```
+
+Lines that fixed it (same file, commit 19680f2):
+
+```python
+    in_omega = (r2 < rig.circle2 - 6)
+    if rim_margin_px:                                    # ADAPTATION: drop the last ~5.5 deg of each lens
+        e1 = rig.edge_distance(np.stack([U1[v1], V1[v1]], 1), 1)
+        e2 = rig.edge_distance(px_in2, 2)
+        in_omega &= (e1 >= rim_margin_px) & (e2 >= rim_margin_px)
+    if in_omega.sum() < min_omega:                       # nothing to fit on: leave image unchanged
+        return img1_bgr.copy(), dict(skipped=True, n_omega=int(in_omega.sum()), guard_hit_frac=0.0)
+    d_om = d1[in_omega]
+```
+
+and the new parameters on the signature:
+
+```python
+-  ... taper_deg=10.0):
++  ... taper_deg=10.0, rim_margin_px=100, min_omega=500):
+```
+
+Supporting helper added in calibration/rig.py: `DualFisheye.edge_distance(px, lens)`, the distance from a
+pixel to the usable edge (image circle or sensor frame, whichever is closer).
+
+Files changed: photometric/intensity_model.py, calibration/rig.py, PROGRESS.md.
+
+Evidence (margin sweep, lens-1 L* change at theta 72-80 deg): margin 0 gives -20.0, 70 gives -0.9,
+140 gives -0.5, 200 leaves no samples at the sensor-clipped longitudes. Correction range went from
+-43..+37 to -14.5..+7.8 L*; guard hits from 2-3% to 0.35% or less.
+
+Check now: test_scripts/check_3b_baseline.py, item "no theta band imprinted on lens 1"
+(mean L* change per theta band stays under 1).
+
+---------------------------------------------------------------------------------------------------
+
+## M2. Doubled structures in the overlap (OPEN, to be fixed by stages 3c-3e)
+
+Symptom. In the 3b baseline panorama, fine structures in the overlap (light tubes, cabinet joint) appear
+twice. Baseline overlap mean gray difference (core overlap) is 8.03; 3e must lower it.
+
+Cause (not a bug in the stitching code). Matched features from the two lenses land 1.1-1.7 deg apart in
+theta (20-30 fisheye px), azimuth aligned (median dphi about 0). It mixes two things I cannot separate here:
+- parallax from the baseline between the lenses along the optical axis;
+- polynomial extrapolation error: COLMAP only observed theta <= 90 deg, the overlap ring is 90-105 deg.
+
+Code where it shows (no wrong line; it is the shared-sphere mapping, correct by construction):
+
+```python
+# calibration/rig.py   lens 2 reached by one fixed rotation, no translation model
+x2 = R_rel @ x1          # R_rel about diag(-1, 1, -1)
+```
+
+Planned fix. Mesh deformation of the target panorama on matched features (paper Eq. 16-21). Real
+camera calibration will tell parallax from extrapolation error.
+
+---------------------------------------------------------------------------------------------------
+
+## M3. Lens model inverted (FIXED)
+
+Paper Eq. 2: theta = sum a_i (r / R_NORM)^(i-1). The original repo computed r as a polynomial in theta.
+
+Cause (calibration/fisheye_model.py at 03df8c8):
+
+```python
+def poly_eval(coeffs, theta):
+    # r_tilde = a1 + a2*theta + a3*theta^2 + ... + a6*theta^5
+    return a[0] + a[1]*t + a[2]*t**2 + a[3]*t**3 + a[4]*t**4 + a[5]*t**5
+...
+    u = u0 + r_tilde * np.cos(phi)          # projection used r = poly(theta)
+```
+
+Fix (commit 8de1c8f, same file rewritten around the paper's form):
+
+```python
+R_NORM = 1000
+def theta_of_r(coeffs, r):
+    x = np.asarray(r, dtype=np.float64) / R_NORM
+    return np.polynomial.polynomial.polyval(x, coeffs)     # theta = poly(r), Eq. 2
+```
+
+Unprojection is now direct; projection inverts the polynomial with a vectorised Newton step
+(`r_of_theta`). Check: pixel -> ray -> pixel round trip max error 1.5e-12 px (run_calibration.py).
+
+---------------------------------------------------------------------------------------------------
+
+## M4. Lens 2 mapped with (theta, phi + pi) (FIXED)
+
+Cause (03df8c8, photometric/color_transfer.py:289 and photometric/intensity_model.py:264):
+
+```python
+phi2_corr = phi1 + np.pi         # wrong: lens 2 looks the other way, so theta2 = pi - theta1, phi2 = pi - phi1
+```
+
+Fix: no angle shortcut. Lens 2 is reached through the measured rotation (calib.json
+`R_rel_lens1_to_lens2`, about diag(-1, 1, -1)) in calibration/rig.py (`sphere_to_px2`, `px2_to_sphere`).
+Check: test_scripts/check_3a_equirect.py (ray round trip 1.5e-6 deg; 645 matches median dphi +0.021 deg).
+
+---------------------------------------------------------------------------------------------------
+
+## M5. Eq. 14 feature vector had an invented 9th term (FIXED)
+
+Cause (03df8c8, photometric/color_transfer.py:76):
+
+```python
+        z2 * h**2               # 9: zeta^2 h^2  (fills 9th dimension)
+```
+
+Fix (commit c044cf4): the paper's list is [l, z, h, zh, z^2, h^2, sqrt(zh), cbrt(z^2 h), cbrt(z h^2)]:
+
+```python
+return np.stack([l, z, h, z * h, z ** 2, h ** 2,
+                 np.sqrt(z * h), np.cbrt(z ** 2 * h), np.cbrt(z * h ** 2)], axis=1)
+```
+
+---------------------------------------------------------------------------------------------------
+
+## M6. Eq. 13 used one global colour matrix (FIXED)
+
+Paper weights are 1/||q(R_k) - q(R)||^2 with R the pixel being transformed, so M depends on the colour.
+The old code solved one M for the whole image. Fixed in `solve_M` (commit c044cf4):
+
+```python
+d2 = ((Q_src[None, :, :] - q_query[:, None, :]) ** 2).sum(-1)      # (G,N), distance to each query colour
+w = 1.0 / (d2 + eps)
+```
+
+with a 17x17x25 colour LUT (trilinear) for speed. Eq. 13 as printed mixes 3-D and 9-D, so the regression
+targets the 3-D R' (ADAPTATION).
+
+---------------------------------------------------------------------------------------------------
+
+## M7. Eq. 5 torsion formula wrong (dead code, left in place)
+
+calibration/concentric_calibration.py at 03df8c8 computes the wrong quantity. Paper:
+tau = |1 - C_dot . C_dot|^(3/2) / |C_ddot|.
+
+```python
+num = abs(1 - np.dot(cd, cdd))                    # wrong dot product (C_dot . C_ddot)
+den = (np.linalg.norm(cdd) + 1e-12) ** 1.5        # wrong exponent placement
+```
+
+Not fixed, because concentric swivel calibration is not used (calibration comes from calib.json).
+The file and checkerboard.py are unused dead code and could be removed.
+
+---------------------------------------------------------------------------------------------------
+
+## M8. My own review claims that were wrong (retracted after the paper text arrived)
+
+- I said Eq. 2 had r = poly(theta); the paper is theta = poly(r) (M3 stands).
+- I said `fit_gains` was wrong; it already matched Eq. 10.
+- I said R_rel as a parameter is not in the paper; it is only the Eq. 9 text's shared-sphere convention.
+- The Eq. 14 9th term should be h^2 (M5), not as I first described.
+- First calibration dropped OpenCV k3 and k4, giving tens of px error at the rim; fixed by a dense quintic fit.
+- Random-fold CV for colour transfer leaked; replaced by azimuth-sector folds (no gain on this data).
+- The unconditional colour transfer made the ring worse; added the held-out ring-level gate.
+
+---------------------------------------------------------------------------------------------------
+
+## Diagram: where each mistake sits in the pipeline
+
+```
+ calib.json --> fisheye_model.py (M3) --> rig.py (M4, M2) --> projection.py (3a)
+                                              |
+        intensity_model.py (M1) --> color_transfer.py (M5, M6) --> panorama.py (3b)
+                                                                       |
+                                              [3c-3e mesh warp: fixes M2]
+```
