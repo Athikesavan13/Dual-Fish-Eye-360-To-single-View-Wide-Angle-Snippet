@@ -203,7 +203,7 @@ worse when less regularised). Ring azimuth-profile RMS before -> after (LUT): 72
 781: 6.87 -> 5.71; 813: 3.92 -> 4.11; 845: 4.32 -> 4.72; 876: 3.53 -> 3.38: mixed, 4 of 6 slightly better, 2 worse.
 LUT vs exact fit: 0.12-0.31 dE.
 
-## 5. Step 3: stitching (done: 3a-3i, one commit per stage, each with a check script in test_scripts/phase3/)
+## 5. Step 3: stitching (done: 3a-3j, one commit per stage, each with a check script in test_scripts/phase3/)
 
 | Stage | Status | Check script |
 |---|---|---|
@@ -413,6 +413,22 @@ image-bottom pixel in the upper half, image-top in the lower half, image-right l
 coverage; per shot: solid-angle-weighted mean level unchanged (0.00), no wrap seam (median jump 1 vs 1), ceiling lights in the top third (156-178 vs 101-125).
 Limits: bicubic resampling a second time costs a little sharpness (not measured separately); the strongest check of "upright" for a new camera is still to look
 at the picture.
+
+### 3j. Perspective views (`stitching/views.py`, `export_views.py`)  (for Gaussian-splat trainers, which expect ordinary pinhole images)
+
+A view is a pinhole image of a limited field of view (default 90 deg, 1600 px): straight lines stay straight, no stretch, no black corners.  Two sources:
+`fisheye` = cut straight from ONE raw fisheye through the calibrated lens model (no stitching; per lens one view along the axis + a ring of 6 views tilted 45 deg =
+14 views per shot) and `panorama` = the 6 cube faces of the stitched upright panorama (may cross the lens boundary).  `python3 export_views.py lens1.png lens2.png out_dir`
+writes PNGs and `views.json` (K and R_c2w per view, OpenCV convention: world X right, Y down, Z = lens-1 axis).  The poses are ROTATIONS ONLY: all views of a shot share one
+camera centre; place them with the shot's own COLMAP pose.  A single shot has no baseline, so it cannot give a splat by itself; a splat needs many shots.
+
+Check: `python3 test_scripts/phase3/check_3j_views.py 3`.  Expected (all PASS): intrinsics from the field of view; centre ray = view direction; 90 deg view has a 54.7 deg corner
+and a 45 deg edge; rotations orthonormal with det +1 incl. straight up/down; cube-face directions as documented; the 6 faces cover 20000 random directions exactly once;
+a great circle is straight in the view - exact test 2e-4 px, rendered from the panorama median 0.18 px / 99% 0.68 px (grid-quantisation limit 0.7 px/cell, bar 1 px);
+views.json reproduces the rendered pixels (0.02 grey levels); a view from the raw fisheye equals the same view from its 3a warp (1.0 level); views the lens cannot see are
+flagged invalid; per shot the panorama faces have no dark corners, the fisheye views are 100% valid and cover 98.7% of the sphere.
+Limits: the pose file is only as good as the up direction and the calibration; the fisheye views stop at ~95 deg from each axis (the sensor frame clips the image circle), so
+the thin band at the equator is covered only by the panorama views; the nadir shows the camera's own stand.
 
 ## 6. Not done
 

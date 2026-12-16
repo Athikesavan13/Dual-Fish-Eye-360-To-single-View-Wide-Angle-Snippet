@@ -321,3 +321,22 @@ lon = ((np.arange(W) + 0.5) / W - 0.5) * 2 * np.pi - np.radians(lens1_lon_deg)  
 The check asserted the wrong layout too (it encoded my reading), so it passed; it now also tests that the left half is seen by lens 1 and the right half by lens 2
 (100% each), and that the overlaps are at the middle line and the edge.  Lesson: when the user describes the picture they want, restate it as a concrete
 pixel-position test (which lens at which x) before writing code.
+
+---------------------------------------------------------------------------------------------------
+
+## M14. Stage 3j: my straight-line check measured the wrong thing (check bug, code was right)
+
+Symptom. check_3j failed "a great circle is a straight line in the view": residual median 1.38 px, 99% 3.14 px.  Cause: the check painted a band of constant angular width and
+fitted a line to EVERY band pixel; in a perspective view a constant-width band looks up to ~2x wider toward the edge of a 90 deg view, so the residual was the band thickness.
+```python
+ys, xs = np.nonzero(im[..., 0] > 127); A = np.c_[xs, np.ones_like(xs)]; k = lstsq(A, ys)        # fits all band pixels -> measures thickness
+```
+```python
+cen = [ys[xs == c].mean() for c in cols]            # centre line per column ...
+good = (cnt >= 2) & ~touch                          # ... without columns cut by the view border (biased centroid)
+```
+Second finding: after that the centre-line residual was 0.18 px median, 99% 0.68, max 0.85, above my 0.6 px bar.  The bar had been chosen before computing the test's own limit: the
+painted line lives on the panorama's 0.1 deg grid, 0.7 px per cell at this view scale.  Not loosened silently: an EXACT test was added (zero set of d.n over the pinhole rays,
+2e-4 px) and the rendered-panorama test uses a 1 px bar with that reason written in the check.  The code (stitching/views.py) was not changed.
+Also: a NameError (missing import) and a broadcast bug in the check's analytic panorama.  Files: test_scripts/phase3/check_3j_views.py.
+
