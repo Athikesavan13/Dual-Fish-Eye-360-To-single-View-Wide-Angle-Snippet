@@ -104,15 +104,19 @@ pb, ib = stitch_pair(None, None, rig, E, mesh=mesh, p1p2=(E.warp1(np.full((3264,
 chk("featureless input: no crash, warp skipped and flagged, output is the unwarped blend", ib["warp"].startswith("skipped") and ib["n_features"] < 30 and (pb.max(2)[E.covered] > 0).mean() > 0.99,
     f"features {ib['n_features']}, warp = '{ib['warp']}', seam = {ib['seam']}")
 
-# the command line, end to end on a real pair with the photometric step uncached
-out = "check_out/3h_main_out.png"
+# the command line, end to end on a real pair with the photometric step uncached.  main.py writes the UPRIGHT panorama (stage 3i) into an output folder, so the
+# expected image is to_upright(pano).  The folder is deleted first: an earlier version of this check read a stale file and passed after main.py had changed (NOTES M15).
+import shutil
+from stitching.upright import to_upright
+outd = "check_out/3h_main"
+shutil.rmtree(outd, ignore_errors=True)
 t0 = time.time()
-r = subprocess.run([sys.executable, "main.py", F1[ids[0]], F2[ids[0]], out], capture_output=True, text=True)
-cli = cv2.imread(out)
+r = subprocess.run([sys.executable, "main.py", F1[ids[0]], F2[ids[0]], outd, "--no-faces", "--no-fisheye"], capture_output=True, text=True)
+cli = cv2.imread(outd + "/panorama.png")
 chk("main.py runs end to end on a real pair (full path incl. step 2) and writes a panorama", r.returncode == 0 and cli is not None and cli.shape == pano.shape,
     (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:160] + f"  [{time.time()-t0:.0f}s]")
 if cli is not None and cli.shape == pano.shape:
-    d = np.abs(cli.astype(int) - pano.astype(int))
-    chk("CLI output equals the pipeline output used above (same code path)", d.max() <= 2 or (d > 2).mean() < 1e-4, f"max diff {d.max()}, fraction > 2 levels {(d>2).mean():.2e}")
+    d = np.abs(cli.astype(int) - to_upright(pano).astype(int))
+    chk("CLI output equals to_upright(pipeline output) used above (same code path)", d.max() <= 2 or (d > 2).mean() < 1e-4, f"max diff {d.max()}, fraction > 2 levels {(d>2).mean():.2e}")
 print("saved check_out/3h_panorama.png, 3h_crop_{a,b,c}_{base,final}.png (equator crops: baseline vs final)")
 chk.finish()

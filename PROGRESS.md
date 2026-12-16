@@ -203,7 +203,7 @@ worse when less regularised). Ring azimuth-profile RMS before -> after (LUT): 72
 781: 6.87 -> 5.71; 813: 3.92 -> 4.11; 845: 4.32 -> 4.72; 876: 3.53 -> 3.38: mixed, 4 of 6 slightly better, 2 worse.
 LUT vs exact fit: 0.12-0.31 dE.
 
-## 5. Step 3: stitching (done: 3a-3j, one commit per stage, each with a check script in test_scripts/phase3/)
+## 5. Step 3: stitching (done: 3a-3k, one commit per stage, each with a check script in test_scripts/phase3/)
 
 | Stage | Status | Check script |
 |---|---|---|
@@ -377,8 +377,7 @@ the rest is copied. (Laplacian pyramids are used here only for blending, not for
 
 ### 3h. Whole pipeline and evaluation (`stitching/pipeline.py`, `main.py`)
 `stitch_pair(img1, img2, rig, E)` = step 2 photometric correction -> 3a warps -> 3c features -> 3d mesh -> 3e render -> 3f seam -> 3g multiband blend, with timings. Fallbacks, both
-flagged in `info`: fewer than 30 matches -> identity warp; no closed seam inside the allowed region -> the 3b feathered blend. `python main.py lens1.png lens2.png out.png [--calib calib.json]`
-(main.py was empty before).
+flagged in `info`: fewer than 30 matches -> identity warp; no closed seam inside the allowed region -> the 3b feathered blend. (main.py was empty before; its command line changed in 3k: it now writes into an output folder.)
 - `python test_scripts/phase3/check_3h_eval.py 12` (all PASS; 12 shots, the 3b shots are not all included, so numbers differ slightly from 3e):
   - **alignment MAD of the sources** (core overlap, gray, sigma 1.5): 7.86 -> 3.81 (52% lower, every shot lower, worst-shot ratio 0.70);
   - **dispersion index** (variance / mean of that difference; MY DEFINITION, the text I have does not define the paper's "index of dispersion" of Table IV): 27.9 -> 8.95, lower in every
@@ -404,7 +403,7 @@ layout of a dual-fisheye 360 picture: LEFT half (column 1) = the lens-1 hemisphe
 hemisphere with its axis at x = 3W/4, world up = top row, overlaps = vertical bands at the middle line and at the left/right edge.  (First attempt put lens 1 at
 the picture centre and split lens 2 over both edges; the user corrected that: "lens 1 in column 1, lens 2 in column 2".  `--lens1-lon 0` gives that variant.)
 "Up" is a mounting property, given in the lens-1 frame: `--up 0 1 0` (default; the MeetingRoom shots are upside down in both lenses, ceiling at the image
-bottom).  An upright-mounted camera would use `--up 0 -1 0`.  ADAPTATION (the paper does not model it).  `python main.py a.png b.png out.png` writes the
+bottom).  An upright-mounted camera would use `--up 0 -1 0`.  ADAPTATION (the paper does not model it).  `python3 main.py a.png b.png out_dir` (3k) writes `out_dir/panorama.png`, the
 upright view; `--working-layout` writes the internal one.
 
 Check: `python3 test_scripts/phase3/check_3i_upright.py 12`.  Expected (all PASS): basis orthonormal and not mirrored (right = image -x); middle of the left half = lens-1
@@ -414,12 +413,11 @@ coverage; per shot: solid-angle-weighted mean level unchanged (0.00), no wrap se
 Limits: bicubic resampling a second time costs a little sharpness (not measured separately); the strongest check of "upright" for a new camera is still to look
 at the picture.
 
-### 3j. Perspective views (`stitching/views.py`, `export_views.py`)  (for Gaussian-splat trainers, which expect ordinary pinhole images)
+### 3j. Perspective views (`stitching/views.py`; exported by `main.py` since 3k)  (for Gaussian-splat trainers, which expect ordinary pinhole images)
 
 A view is a pinhole image of a limited field of view (default 90 deg, 1600 px): straight lines stay straight, no stretch, no black corners.  Two sources:
 `fisheye` = cut straight from ONE raw fisheye through the calibrated lens model (no stitching; per lens one view along the axis + a ring of 6 views tilted 45 deg =
-14 views per shot) and `panorama` = the 6 cube faces of the stitched upright panorama (may cross the lens boundary).  `python3 export_views.py lens1.png lens2.png out_dir`
-writes PNGs and `views.json` (K and R_c2w per view, OpenCV convention: world X right, Y down, Z = lens-1 axis).  The poses are ROTATIONS ONLY: all views of a shot share one
+14 views per shot) and `panorama` = the 6 cube faces of the stitched upright panorama (may cross the lens boundary).  `python3 main.py lens1.png lens2.png out_dir` (3k) writes PNGs and `views.json` (K and R_c2w per view, OpenCV convention: world X right, Y down, Z = lens-1 axis).  The poses are ROTATIONS ONLY: all views of a shot share one
 camera centre; place them with the shot's own COLMAP pose.  A single shot has no baseline, so it cannot give a splat by itself; a splat needs many shots.
 
 Check: `python3 test_scripts/phase3/check_3j_views.py 3`.  Expected (all PASS): intrinsics from the field of view; centre ray = view direction; 90 deg view has a 54.7 deg corner
@@ -429,6 +427,27 @@ views.json reproduces the rendered pixels (0.02 grey levels); a view from the ra
 flagged invalid; per shot the panorama faces have no dark corners, the fisheye views are 100% valid and cover 98.7% of the sphere.
 Limits: the pose file is only as good as the up direction and the calibration; the fisheye views stop at ~95 deg from each axis (the sensor frame clips the image circle), so
 the thin band at the equator is covered only by the panorama views; the nadir shows the camera's own stand.
+
+### 3k. One command: `main.py`, calibration as a function (`calibration/calibrate.py`)
+
+```
+python3 main.py LENS1.png LENS2.png OUT_DIR --calib calib.json
+python3 main.py LENS1.png LENS2.png OUT_DIR --colmap MODEL_DIR --images IMAGE_DIR     # calibrate first
+```
+OUT_DIR gets `calib.json` (when calibrated), `panorama.png` (upright, left half lens 1 / right half lens 2), `panorama_faces/` (6 cube faces + views.json),
+`fisheye_views/` (per camera an axis view + a ring of 6 views tilted 45 deg = 14 views + views.json), `summary.json`.  Options: `--fov --size --tilt --ring --width --up
+--lens1-lon --no-faces --no-fisheye`.  About 25 s per shot (10 s panorama, 12 s fisheye views, 2 s faces; +8 s when calibrating).
+The calibration code that sat at the top level of `test_scripts/run_calibration.py` (hard-coded paths) moved UNCHANGED into `calibration.calibrate.calibrate_from_colmap`;
+`run_calibration.py` is now a 3-line wrapper.  Verified by reproduction: the function's output equals the committed calib.json in every number (max diff 0) and main.py --colmap
+writes a byte-identical file.  `export_views.py` (3j) was removed: main.py replaces it.
+"Calibrate from my input" means: from a COLMAP model of your camera (+ its images).  The paper's own concentric/swivel calibration (Eq. 4-8) is NOT implemented (decision: the
+real camera's calibration will be supplied as calib.json).  The calibration it produces is the dev stand-in: the 90-105 deg ring is extrapolated (see calib.json provenance).
+
+Check: `python3 test_scripts/phase3/check_3k_main.py`  (~1.5 min; runs the real command line in fresh folders).  Expected (all PASS): run A (--calib): the four steps print; panorama.png =
+to_upright(stitch_pair) bit for bit; 6 faces; 14 fisheye views = 7 per camera; lens-1 views along +Z and lens-2 views along -Z, each ring 45 deg from ITS axis and 60 deg apart;
+every view 1600x1600 and fully valid; exported views equal the library render (max diff 0); summary.json agrees.  Run B (--colmap): calib.json byte-identical to the committed one
+and the same panorama.  Run C (--fov 80 --size 800 --ring 4 --tilt 30 --no-faces): 10 views, tilt 30, fx = 400/tan 40.  Run D: unreadable image, --colmap without --images,
+missing calibration file -> exit 1 with a one-line message and no traceback (the last one was a FAIL on the first run: a traceback; fixed in main.py).
 
 ## 6. Not done
 

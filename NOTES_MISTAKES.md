@@ -340,3 +340,23 @@ painted line lives on the panorama's 0.1 deg grid, 0.7 px per cell at this view 
 2e-4 px) and the rendered-panorama test uses a 1 px bar with that reason written in the check.  The code (stitching/views.py) was not changed.
 Also: a NameError (missing import) and a broadcast bug in the check's analytic panorama.  Files: test_scripts/phase3/check_3j_views.py.
 
+---------------------------------------------------------------------------------------------------
+
+## M15. Stage 3k: check_3h passed on a STALE file after main.py's behaviour changed in 3i (false pass, found when main.py changed again)
+
+Symptom. When 3k changed main.py to write into an output folder, check_3h failed at "main.py runs end to end" - and its next check, "CLI output equals the pipeline output", still
+PASSED.  It had been passing since 3i, when main.py started writing the UPRIGHT view: the check read `check_out/3h_main_out.png`, a file from an earlier run (working layout), and compared
+that to the working-layout pipeline output.  I did not re-run check_3h after changing main.py in 3i, so the breakage was not seen.
+```python
+r = subprocess.run([sys.executable, "main.py", F1[ids[0]], F2[ids[0]], out], capture_output=True, text=True)
+cli = cv2.imread(out)                     # reads whatever is on disk, even if the run failed or wrote nothing
+```
+```python
+shutil.rmtree(outd, ignore_errors=True)   # fresh folder: a failed run cannot pass on an old result
+r = subprocess.run([sys.executable, "main.py", F1[ids[0]], F2[ids[0]], outd, "--no-faces", "--no-fisheye"], capture_output=True, text=True)
+cli = cv2.imread(outd + "/panorama.png"); d = np.abs(cli.astype(int) - to_upright(pano).astype(int))
+```
+Rule from now on: any check that runs a command deletes its output first, and after changing a shared entry point (main.py) every earlier check that uses it is re-run (3h, 3i, 3j were re-run for 3k).
+Also in 3k: a missing calibration file raised a bare FileNotFoundError traceback (check D3 caught it); main.py now validates its inputs and exits with a one-line message.
+Files: test_scripts/phase3/check_3h_eval.py, main.py.
+
