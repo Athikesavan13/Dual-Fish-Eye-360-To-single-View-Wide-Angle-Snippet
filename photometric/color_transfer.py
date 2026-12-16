@@ -175,3 +175,23 @@ def find_color_matches(img1_bgr, img2_bgr, rig, step_deg=0.05, gate_deg=0.8, pat
 
 def delta_e76(lch_a, lch_b):
     return np.linalg.norm(lch_to_lab(np.asarray(lch_a)) - lch_to_lab(np.asarray(lch_b)), axis=1)
+
+
+def heldout_gain(src_lch, tgt_lch, phi_deg, eps=1.0, ridge=0.1, sectors=6, min_train=30):
+    """
+    ADAPTATION (safety gate, not in the paper): does the Eq. 13 transfer beat doing nothing on pairs it has NOT seen?
+    Folds = azimuth sectors, so test pairs come from a different part of the ring than the training pairs (random folds
+    leak neighbouring keypoints; see PROGRESS.md).  Returns (identity_dE, model_dE, n_test): mean dE76 pooled over folds.
+    """
+    sec = (np.asarray(phi_deg) // (360.0 / sectors)).astype(int) % sectors
+    ident, model = [], []
+    for k in range(sectors):
+        te, tr = sec == k, sec != k
+        if te.sum() < 5 or tr.sum() < min_train:
+            continue
+        ident.append(delta_e76(src_lch[te], tgt_lch[te]))
+        model.append(delta_e76(transform_exact(src_lch[te], src_lch[tr], tgt_lch[tr], eps, ridge), tgt_lch[te]))
+    if not ident:
+        return np.nan, np.nan, 0
+    ident, model = np.concatenate(ident), np.concatenate(model)
+    return float(ident.mean()), float(model.mean()), int(len(ident))

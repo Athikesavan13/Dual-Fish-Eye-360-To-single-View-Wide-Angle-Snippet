@@ -208,7 +208,7 @@ LUT vs exact fit: 0.12-0.31 dE.
 | Stage | Status | Check script |
 |---|---|---|
 | 3a equirectangular warp | done | `test_scripts/check_3a_equirect.py` |
-| 3b baseline panorama | - | - |
+| 3b baseline panorama | done | `test_scripts/check_3b_baseline.py` |
 | 3c features per patch | - | - |
 | 3d mesh deformation (Eq. 16-21) | - | - |
 | 3e render warped target | - | - |
@@ -241,9 +241,40 @@ Findings (properties of the data, not bugs; my first version of the check assume
    0.84 deg pair-to-pair spread of `R_rel`. The paper's "south pole" convention holds only approximately.
 3. **`a1` offset.** Eq. 2 has a free `a1`, so the optical axis ray lands 2.4 px (lens 2) from the fitted centre; harmless.
 
+### 3b. Baseline panorama (`stitching/panorama.py`)
+Photometric compensation (step 2) + a plain feathered blend, **no mesh warp**. Not in the paper (it blends with seam carving +
+multiband blending, stages 3f-3g); it is the "before" picture that 3c-3e must improve and the fallback output.
+- `feather_weights(E)`: lens-1 weight = d1/(d1+d2) in the overlap (d_i = distance to the nearest cell lens i cannot see; masks are
+  tiled horizontally so longitude wraps), 1 / 0 in lens-1-only / lens-2-only cells.
+- `photometric_correct(img1, img2, rig, E, color="auto")`: intensity compensation at original resolution, colour transfer applied on
+  the panorama cells lens 1 sees (a per-pixel colour map commutes with resampling). `color="auto"` is an ADAPTATION safety gate:
+  the Eq. 13 transfer is applied only if (1) held-out azimuth-sector CV lowers the pair dE76 by >= 0.5 (`color_transfer.heldout_gain`)
+  AND (2) the smoothed overlap colour disagreement does not get worse (`overlap_profile_rms`).
+  Reason: on the first version of this data the unconditional transfer made the overlap worse in 3 of 6 shots, and gate (1) alone
+  let shot 876 through (pair dE 9.5 -> 8.2 while ring-level agreement worsened 3.9 -> 6.2).
+- `EquirectMaps.core_overlap(rim_margin_px)`: overlap cells 100 px away from both lens edges (the vignetted rims are not scene colour).
+
+`python test_scripts/check_3b_baseline.py` (all PASS; about 8 s per shot):
+- weights in [0, 1], lens-only cells keep their lens, weight ramps monotonically 1.00 -> 0.00 across 302 rows, continuous across the longitude wrap;
+- panorama has no holes (100% of covered cells non-black); outside the overlap the blend equals each lens;
+- **no theta band imprinted on lens 1**: mean L\* change 64-72: +0.0, 72-80: -0.5, 80-88: -0.9, 88-96: -0.9 (limit |3|);
+- intensity step lowers the overlap colour disagreement: profile RMS dE 3.61 -> 3.38 (mean of 6 shots; worst single shot +0.17);
+- colour transfer was applied in 0 of 6 shots (pair-level gate rejects all: identity 3.7-5.9 vs model 3.9-6.4).
+
+**Baseline for stages 3c-3e** (mean absolute gray difference between the two lenses over the core overlap, lightly smoothed):
+**8.03** with photometric correction, 8.63 raw. The mesh warp (3e) must lower this.
+
+How this stage was found to need the step-2 fix: the first panorama had a dark band along the equator; the check script's
+first design (profile averaged over theta) could not see it. See "Correction to Section 3". After the fix the band is gone.
+
+Visual check (shot 729, `check_out/3b_pano_photometric.png`): smooth across the equator; fine structures in the overlap (light tubes,
+the cabinet join line) look doubled, as expected from the 1.4 deg ring offset (stages 3c-3e). Open points: the colour gate's
+ring-level condition (2) is not exercised by any shot after the intensity fix (condition (1) already rejects all six), so it is
+retained as a safeguard but currently untested on real data.
+
 ## 6. Not done
 
-- Step 3 stages 3b-3h (see the table in Section 5).
+- Step 3 stages 3c-3h (see the table in Section 5).
 - Phase 4: temporal consistency for video (Eq. 22-25).
 - `concentric_calibration.py` and `checkerboard.py` are unused (old model).
 - Real-camera `calib.json` (same schema) to replace the dev stand-in.
