@@ -360,3 +360,20 @@ Rule from now on: any check that runs a command deletes its output first, and af
 Also in 3k: a missing calibration file raised a bare FileNotFoundError traceback (check D3 caught it); main.py now validates its inputs and exits with a one-line message.
 Files: test_scripts/phase3/check_3h_eval.py, main.py.
 
+---------------------------------------------------------------------------------------------------
+
+## M16. Stage 3k check assumed byte-identical results across library versions (found by running the README in a fresh clone + fresh `pip install`)
+
+Symptom. In a clean venv (numpy 2.2, scipy 1.15, OpenCV 5.1) check_3k failed run B: the --colmap calibration differs from the committed calib.json (max 1.6e-6) and the panorama
+differs by at most 1 grey level in 0.0025% of pixels.  The code was right; the check assumed bit-identity, which only holds with the versions the committed file was made with.
+```python
+same = open(f"{B}/calib.json").read() == open("calib.json").read()            # byte equality
+chk("B: ... identical to the committed calib.json", r.returncode == 0 and same, ...)
+```
+```python
+chk("B: ... (same keys, all numbers within 1e-3)", ... and worst < 1e-3, ...)          # 1e-3 = 3 orders above the measured 1.6e-6, far below anything visible
+chk("B: panorama equals run A's (max 1 grey level, < 0.1% of pixels differ)", ...)
+```
+Other effect of the version change, documented in the README, not a defect: SIFT in OpenCV 5.1 finds different features than in 4.5 (177 vs 166 on shot 806), so the stitched panorama
+differs slightly (mean ~1 grey level); views cut straight from the raw fisheyes agree within 4 levels.  Files: test_scripts/phase3/check_3k_main.py, README.md.
+

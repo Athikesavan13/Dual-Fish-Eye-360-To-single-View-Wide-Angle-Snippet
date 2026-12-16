@@ -24,7 +24,7 @@ python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt        # numpy, scipy, opencv-python
 ```
 
-Tested with Python 3.10, numpy 1.21, scipy 1.8, OpenCV 4.5 (OpenCV ≥ 4.4 is needed for SIFT). No GPU, no PyTorch.
+Developed with Python 3.10, numpy 1.21, scipy 1.8, OpenCV 4.5; also run end to end in a fresh `pip install` (numpy 2.2, scipy 1.15, OpenCV 5.1) — see the note under Limitations. OpenCV ≥ 4.4 is needed for SIFT. No GPU, no PyTorch.
 
 ## Quick start
 
@@ -130,6 +130,8 @@ sharpness retained 0.55 (plain feather blend) → 1.03; no holes, no left/right 
 
 * **One stand-in dataset.** Developed and tested on a single Insta360 multi-view dataset. The shipped `calib.json` is fitted to it. The overlap ring (θ ≈ 90–105°) is
   **polynomial extrapolation** there (COLMAP only observed θ ≤ 90°) and is unverified. Re-run the check scripts after you supply your own calibration.
+* **Library versions.** Output is not bit-identical across OpenCV/numpy versions: SIFT finds slightly different features (166 vs 177 on one shot), so the mesh and seam differ a little
+  (mean difference about 1 grey level on the panorama). Views cut straight from the raw fisheyes agree within 4 grey levels.
 * **Parallax.** The smooth mesh leaves about 1.4 px of residual offset; close objects can still ghost.
 * **Colour transfer** (Eq. 13–15) is implemented but was gated off on every test shot (no real colour cast in that data), so it is only unit-tested.
 * **Video** (Eq. 22–25 temporal consistency) is not implemented; `video/` is empty. `calibration/concentric_calibration.py` and `checkerboard.py` are unused leftovers.
