@@ -38,6 +38,13 @@ class DualFisheye:
         th, ph = unproject_pixels(px, self.c2, self.a2)
         return theta_phi_to_ray(th, ph) @ self.R_rel        # d = R^T d2 (row vectors)
 
+    def edge_distance(self, px, lens):
+        """Distance (px) from lens pixels (N,2) to the usable image edge: image circle OR sensor frame, whichever is nearer."""
+        c, R = (self.c1, self.circle1) if lens == 1 else (self.c2, self.circle2)
+        r = np.hypot(px[:, 0] - c[0], px[:, 1] - c[1])
+        w, h = self.size
+        return np.minimum.reduce([R - r, px[:, 0], w - 1 - px[:, 0], px[:, 1], h - 1 - px[:, 1]])
+
     def overlap_theta_range(self):
         """theta1 range (rad) seen by BOTH lenses: [pi - theta_max2, theta_max1]."""
         return np.pi - self.theta_max2, self.theta_max1

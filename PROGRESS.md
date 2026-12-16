@@ -121,6 +121,23 @@ Mean profile RMS 5.50 -> 3.50. Order sweep (6 shots, overlap fit): order 1 gives
 
 ---
 
+### Correction to Section 3 (found by the stage-3b panorama; supersedes the numbers above)
+The first panorama showed a soft dark band along the equator over the orange floor. Profiling lens 1's lightness by polar
+angle showed the intensity correction itself was the cause: it **darkened lens 1 by 10-26 L\* at theta 68-84 deg** (where lens 1
+is the main source) and brightened it by +5 to +12 at its own rim.
+- Cause: the overlap used for the SH fit included the **vignetted rim of both lenses** (mean L\* about 52 -> 19 in the last
+  few degrees). Lens 2's dark rim sits at theta1 74-78 deg, so the fit dragged lens 1 down to imitate it. My metric
+  (azimuth profile, averaged over theta) could not see a theta-dependent artifact, so Section 3's "5.50 -> 3.50" was real
+  for that metric but hid the defect.
+- Fix (ADAPTATION, `rim_margin_px=100`): the fit region Omega excludes pixels closer than 100 px (about 5.5 deg) to the usable
+  image edge (image circle or sensor frame) in either lens; if fewer than 500 samples remain the image is returned unchanged.
+  The margin sweep (lens-1 L\* change, 3 shots, theta 64-72 / 72-80 / 80-88 / 88-96 / 96-104): margin 0: -11.5 / -20.0 / -8.5 / +1.8 / +8.4;
+  margin 70: -0.1 / -0.9 / -1.5 / -0.8 / +0.7; margin 140: +0.0 / -0.5 / -1.9 / -0.9 / -4.0; margin 200: no samples left.
+- Re-measured (6 shots, azimuth-profile RMS on the core overlap, before -> after): 729: 1.57 -> 1.64; 754: 2.42 -> 2.20;
+  781: 3.71 -> 2.40; 813: 4.08 -> 2.63; 845: 2.24 -> 1.79; 876: 1.05 -> 0.76 (mean 2.51 -> 1.90). Correction range now
+  -14.5..+7.8 L\* (was -43..+37); guard hits <= 0.35% (was 2-3%).
+- Lesson recorded: profile metrics averaged over one axis cannot detect artifacts along the other; the stage-3b check now includes a theta-band test.
+
 ## 4. Phase 2b: colour transfer (Eq. 13-15), implemented; no measurable benefit on this dataset
 
 File: `photometric/color_transfer.py` (rewritten; the old global-M and RGB-histogram code is gone).
@@ -176,6 +193,15 @@ resolution) -> per-colour weighted regression (Eq. 13) -> `f_T(q(R)) = M q(R)` (
 - Hue is used as a linear 0-2*pi variable (as in Eq. 14), so it breaks at the red wrap-around, and hue is unstable for near-grey pixels.
 
 ---
+
+### Re-run after the intensity fix (supersedes the absolute numbers above; the conclusion is unchanged)
+The colour numbers above were measured on `I_c` from the distorted intensity step, which inflated pair differences.
+Held-out dE76, azimuth-sector folds, 6 shots (mean / median): identity **4.99** / 3.98 (was 8.73); Lab mean-shift 5.15 / 4.14;
+Eq. 13 with eps = 1, ridge = 0.1 (code default) 5.02 / 3.95; best found (eps = 1e-3, ridge = 0.1) 4.95 / 3.89; weakly
+regularised (eps = 1e-3, ridge = 1e-3) 5.33; (1e-5, 1e-4) 5.74. So Eq. 13 is about equal to doing nothing (0.8% better at best,
+worse when less regularised). Ring azimuth-profile RMS before -> after (LUT): 729: 2.69 -> 2.60; 754: 5.16 -> 4.44;
+781: 6.87 -> 5.71; 813: 3.92 -> 4.11; 845: 4.32 -> 4.72; 876: 3.53 -> 3.38: mixed, 4 of 6 slightly better, 2 worse.
+LUT vs exact fit: 0.12-0.31 dE.
 
 ## 5. Step 3: stitching (in progress; one commit per stage, each with a check script)
 

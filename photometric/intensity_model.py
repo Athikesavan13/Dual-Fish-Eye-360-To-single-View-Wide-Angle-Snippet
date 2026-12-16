@@ -95,7 +95,7 @@ def solve_gains_coupled(b, b_ref, B_omega, reg=1.0):
 
 
 def intensity_compensation(img1_bgr, img2_bgr, rig, sh_order=3, scale=0.25, sigma_full=15.0,
-                           fit_region="overlap", gain_mode="per_m", reg_per_sample=0.0, taper_deg=10.0):
+                           fit_region="overlap", gain_mode="per_m", reg_per_sample=0.0, taper_deg=10.0, rim_margin_px=100, min_omega=500):
     """
     Target = lens 1 (image I), reference = lens 2 (image I').
     fit_region: "overlap" (default, ADAPTATION [C2]: b, b' fitted on the overlap Omega, where the two images see the
@@ -104,6 +104,11 @@ def intensity_compensation(img1_bgr, img2_bgr, rig, sh_order=3, scale=0.25, sigm
                 "image"   (b, b' over each lens's whole image circle)
     gain_mode : "per_m" (Eq. 10 as printed) or "coupled" (sum over m inside the norm); numerically identical here.
     taper_deg : ADAPTATION: fade delta_l to 0 over this many degrees of theta beyond Omega (None = paper, whole image).
+    rim_margin_px : ADAPTATION: Omega excludes pixels closer than this to the usable image edge (circle or sensor frame) in
+                EITHER lens (default 100 px ~ 5.5 deg; 200 px leaves no samples at the sensor-clipped longitudes).  Both lenses are strongly vignetted in their last few degrees
+                (L* falls from ~52 to ~19); fitting SH there made lens 1 imitate lens 2's rim falloff and darkened lens 1
+                by 10-26 L* at theta 68-84 deg, where lens 1 is the main source (found in the stage-3b panorama).
+                0 = whole geometric overlap.
     Returns (I_c uint8 BGR, info dict).
     """
     l1, v1, U1, V1 = smooth_lightness(img1_bgr, rig.c1, rig.circle1, scale, sigma_full)
@@ -116,6 +121,12 @@ def intensity_compensation(img1_bgr, img2_bgr, rig, sh_order=3, scale=0.25, sigm
     px_in2 = rig.sphere_to_px2(d1)
     r2 = np.hypot(px_in2[:, 0] - rig.c2[0], px_in2[:, 1] - rig.c2[1])
     in_omega = (r2 < rig.circle2 - 6)
+    if rim_margin_px:
+        e1 = rig.edge_distance(np.stack([U1[v1], V1[v1]], 1), 1)
+        e2 = rig.edge_distance(px_in2, 2)
+        in_omega &= (e1 >= rim_margin_px) & (e2 >= rim_margin_px)
+    if in_omega.sum() < min_omega:                       # nothing to fit on: leave the image unchanged, say so
+        return img1_bgr.copy(), dict(skipped=True, n_omega=int(in_omega.sum()), guard_hit_frac=0.0)
     d_om = d1[in_omega]
     th_om, ph_om = _theta_phi(d_om)
     B_om = compute_sh_basis(th_om, ph_om, sh_order)
