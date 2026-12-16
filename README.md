@@ -1,2 +1,165 @@
-# Dual-Fish-Eye-360-To-single-View-Wide-Angle-Snippet
-Implementation of Efficient and Accurate Stitching for 360◦ Dual-Fisheye Images and Videos
+# Dual-fisheye 360° stitching + perspective view export
+
+An unofficial Python implementation of **"Efficient and Accurate Stitching for 360° Dual-Fisheye Images and Videos"**
+(Lo et al., *IEEE Transactions on Image Processing*, vol. 31, 2022, DOI [10.1109/TIP.2021.3130531](https://doi.org/10.1109/TIP.2021.3130531)),
+plus an exporter that turns the result into ordinary pinhole images (cube faces and fisheye "ring" views), e.g. as input for Gaussian-splat trainers.
+
+One command takes the two raw fisheye photos of a shot and writes
+
+* an **upright 360° equirectangular panorama** (left half = lens 1, right half = lens 2, ceiling up),
+* the **6 cube faces** of that panorama,
+* **14 perspective views cut straight from the raw fisheyes** (per camera: one view along its axis + a ring of 6 tilted 45°),
+* the camera intrinsics/rotation of every view (`views.json`).
+
+> **Status.** Still images: complete (calibration → photometric compensation → mesh-warp stitching → seam → multiband blend → views), each stage with a
+> check script. **Video temporal consistency (paper Eq. 22–25) is not implemented.** Everything has been tested on **one stand-in dataset**
+> (see [Limitations](#limitations-read-this-before-trusting-the-numbers)). The paper's own calibration procedure (concentric/swivel, Eq. 4–8) is not implemented:
+> the calibration is an input file.
+
+## Install
+
+```bash
+git clone <your fork url> && cd <repo>
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt        # numpy, scipy, opencv-python
+```
+
+Tested with Python 3.10, numpy 1.21, scipy 1.8, OpenCV 4.5 (OpenCV ≥ 4.4 is needed for SIFT). No GPU, no PyTorch.
+
+## Quick start
+
+```bash
+python3 main.py LENS1.png LENS2.png out/ --calib calib.json
+```
+
+About 25 s per shot on the CPU-only dev machine (10 s panorama, 12 s fisheye views, 2 s faces). `out/` contains:
+
+| Path | What it is |
+|---|---|
+| `panorama.png` | stitched upright equirectangular panorama, 3600×1800 |
+| `panorama_faces/{front,right,back,left,up,down}.png` | 6 cube faces, 90° field of view, 1600 px |
+| `fisheye_views/l1_axis.png, l1_ring0..5.png, l2_axis.png, l2_ring0..5.png` | 14 pinhole views cut from the **raw** fisheyes (no stitching involved) |
+| `*/views.json` | per view: intrinsics `K` and rotation `R_c2w` (see below) |
+| `calib.json` | the calibration used (written when you pass `--colmap`) |
+| `summary.json` | features found, warp/seam status, valid fractions, timings |
+
+Useful options: `--fov 90 --size 1600` (view field of view / pixels), `--tilt 45 --ring 6` (fisheye ring), `--width 3600` (panorama width),
+`--up X Y Z`, `--lens1-lon -90`, `--no-faces`, `--no-fisheye`. `python3 main.py -h` lists them all.
+
+### Layout of the panorama
+
+```
+|<--------- column 1: lens 1 --------->|<--------- column 2: lens 2 --------->|
+x=0            lens-1 axis (x=W/4)    x=W/2            lens-2 axis (x=3W/4)    x=W
+top row = up, bottom row = down.  The two lens overlaps (where the stitching happens)
+are the vertical bands at the middle line (x=W/2) and at the left/right edge (x=0 = W).
+```
+
+### Which way is "up"? (`--up`)
+
+The two lenses see the world from one point, so "up" is a property of how the camera was mounted. `--up X Y Z` is the world-up direction in the lens-1 frame
+(x right, y image-down, z along the optical axis). Default `0 1 0`: the shots are upside-down in both lenses (ceiling at the bottom of the image).
+For an upright mounting use `--up 0 -1 0`. Look at `panorama.png` once; if it is upside down or mirrored, this is the knob. (Not part of the paper.)
+
+### `views.json` convention (OpenCV / COLMAP style)
+
+World: X right, Y down, Z = lens-1 optical axis. Camera: x right, y down, z viewing direction. `R_c2w` maps camera → world. Intrinsics are pinhole
+(`fx, fy, cx, cy, w, h`). **The poses are rotations only:** all views of one shot share one camera centre. To place views in a scene, combine them with the
+shot's own pose (e.g. from COLMAP). A single shot has no baseline, so it cannot give a 3D reconstruction by itself — a Gaussian splat needs many shots.
+
+## Using your own camera
+
+The stitcher needs a calibration file in the schema of [`calib.json`](calib.json) (the shipped one belongs to the stand-in dataset, **not** to your camera):
+
+```jsonc
+{
+  "schema": 3, "R_NORM": 1000.0, "image_size": [3264, 3264],
+  "lens1": { "center": [cx, cy], "coeffs": [a1, ..., a6], "image_circle_radius": R, "theta_max_rad": T },
+  "lens2": { ... same ... },
+  "R_rel_lens1_to_lens2": [[...3x3...]]          // x_lens2 = R_rel · x_lens1 (about diag(-1, 1, -1) for a back-to-back rig)
+}
+```
+
+The lens model is the paper's Eq. 2: `theta = sum_i a_i (r / R_NORM)^(i-1)` (`r` in pixels from `center`, `theta` = angle from the optical axis). Two ways to get the file:
+
+1. **Supply it** from your own calibration (any method that yields these numbers), then `--calib your.json`.
+2. **Fit it from a COLMAP reconstruction** of your camera (two camera ids, 1 and 2; images named `..._<shot>_fisheye1.png` / `..._<shot>_fisheye2.png` so that the two lenses of
+   a shot pair up; fisheye PNGs in `IMAGE_DIR/cam1/` and `IMAGE_DIR/cam2/`):
+
+   ```bash
+   python3 main.py LENS1.png LENS2.png out/ --colmap path/to/sparse/0 --images path/to/fisheyeimages
+   ```
+   This runs `calibration/calibrate.py` (per-lens Eq. 2 fit + lens-to-lens rotation from same-shot COLMAP poses) and uses the result. The camera ids, folder names and the 3264×3264
+   image size are currently fixed in that function — edit `calibrate_from_colmap(...)` defaults for other setups.
+
+## How it works
+
+| Stage | Code | Paper |
+|---|---|---|
+| Lens model, shared sphere, calibration input | `calibration/` | Eq. 2–3 |
+| Photometric compensation: intensity (spherical harmonics) and colour transfer | `photometric/` | colour transfer Eq. 13–15 |
+| Both lenses on one equirectangular grid; baseline blend | `stitching/projection.py`, `panorama.py` | Sec. III-C, Fig. 5 |
+| Features per mesh patch (SIFT) | `stitching/mesh.py`, `features.py` | Sec. III-C |
+| Mesh deformation: feature term + structure term, sparse solve | `stitching/mesh_deformation.py` | Eq. 16–21 |
+| Render the warped target (inverse map + texture mapping) | `stitching/mesh_deformation.py` | Sec. III-C |
+| Seam by dynamic programming (static form) | `stitching/seam_carving.py` | Eq. 26 |
+| Multiband (Laplacian-pyramid) blending | `stitching/blending.py` | [25], [33] |
+| Whole pipeline | `stitching/pipeline.py` | |
+| Upright layout (lens 1 left, lens 2 right) | `stitching/upright.py` | not in the paper |
+| Perspective views, cube faces, `views.json` | `stitching/views.py` | not in the paper |
+
+## Verifying it works
+
+Every stage has a check script that prints `PASS`/`FAIL` per check and exits 1 on failure. Expected results and the numbers they produced are in [`PROGRESS.md`](PROGRESS.md).
+
+```bash
+python3 test_scripts/phase3/check_3k_main.py        # the real command line end to end (~1.5 min)
+python3 test_scripts/phase3/check_3h_eval.py 12     # whole pipeline vs baseline on 12 shots
+python3 test_scripts/phase3/check_3j_views.py 3     # perspective views
+python3 test_scripts/phase3/check_3i_upright.py 4   # panorama layout
+# 3a ... 3g: one script per stage in test_scripts/phase3/
+```
+
+These scripts read the stand-in dataset from the hard-coded path `IMG` in `test_scripts/phase3/common.py` (and `test_scripts/run_calibration.py`); change it to your data location. The
+dataset is **not** included in this repository. Run all scripts from the repo root.
+
+Results on the stand-in data (12 shots): overlap alignment error (mean |gray difference|) 7.9 → 3.8; independently re-detected feature offsets 12.7 px → 1.4 px;
+sharpness retained 0.55 (plain feather blend) → 1.03; no holes, no left/right edge seam, bit-identical on re-run.
+
+## Limitations (read this before trusting the numbers)
+
+* **One stand-in dataset.** Developed and tested on a single Insta360 multi-view dataset. The shipped `calib.json` is fitted to it. The overlap ring (θ ≈ 90–105°) is
+  **polynomial extrapolation** there (COLMAP only observed θ ≤ 90°) and is unverified. Re-run the check scripts after you supply your own calibration.
+* **Parallax.** The smooth mesh leaves about 1.4 px of residual offset; close objects can still ghost.
+* **Colour transfer** (Eq. 13–15) is implemented but was gated off on every test shot (no real colour cast in that data), so it is only unit-tested.
+* **Video** (Eq. 22–25 temporal consistency) is not implemented; `video/` is empty. `calibration/concentric_calibration.py` and `checkerboard.py` are unused leftovers.
+* **Not compared with the paper's tables.** The paper's "index of dispersion" is not defined in the text this was built from; the dispersion number in `check_3h_eval.py` is my own definition and
+  not comparable with the paper's.
+* **Deliberate deviations from the paper**, each labelled `ADAPTATION` in the code and `PROGRESS.md`: SIFT instead of LightGlue (`utils/feature_matching.py` holds a LightGlue matcher that needs PyTorch;
+  matchers are swappable via `stitching/features.MATCHERS`), γ₁ = γ₂ = 1, a small identity prior and Huber reweighting in the mesh solve, seam smoothness λ₁ = 2 and a 30 px margin from the lens edges
+  (Eq. 26 as printed lets the seam ride in the dark vignetted rim), and the upright output layout.
+  One **correction**: the printed Eq. 17 divides by `|V2−V1|`; for Eq. 18 to reproduce the centroid it must be `|V2−V1|²`.
+* The equirectangular panorama stretches everything away from the horizon sideways (the format, not an error). Use the cube faces / perspective views for undistorted images.
+
+## Repository guide
+
+```
+main.py                    one-command entry point
+calibration/               lens model, rig, COLMAP reader, calibrate_from_colmap
+photometric/               intensity (spherical harmonics) and colour-transfer compensation
+stitching/                 projection, features, mesh, deformation, seam, blending, pipeline, upright, views
+utils/                     colour-space conversion (+ an optional LightGlue matcher, needs PyTorch)
+test_scripts/phase3/       one check script per stage (3a–3k)
+test_scripts/              earlier checks (calibration, intensity, colour transfer, ...)
+PROGRESS.md                what was built, per stage, with the expected check results
+NOTES_MISTAKES.md          every mistake found while building this, with the causing and the fixing code
+calib.json                 calibration of the stand-in dataset (replace with your camera's)
+```
+
+## Citation and licence
+
+If you use this, please cite the paper:
+
+> Lo et al., "Efficient and Accurate Stitching for 360° Dual-Fisheye Images and Videos," *IEEE Transactions on Image Processing*, vol. 31, 2022, doi:10.1109/TIP.2021.3130531.
+
+This repository is an independent reimplementation and is not affiliated with the authors. Code: [MIT](LICENSE).
