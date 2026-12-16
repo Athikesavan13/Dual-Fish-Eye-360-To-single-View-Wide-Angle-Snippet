@@ -1,5 +1,5 @@
 """
-Check for stage 3b (baseline panorama).  Usage: python test_scripts/check_3b_baseline.py [n_shots]
+Check for stage 3b (baseline panorama).  Usage: python test_scripts/phase3/check_3b_baseline.py [n_shots]
 PASS/FAIL per check, exit code 1 on failure; saves check_out/3b_*.png; prints the overlap-misalignment
 BASELINE that stages 3c-3e must beat.
 """

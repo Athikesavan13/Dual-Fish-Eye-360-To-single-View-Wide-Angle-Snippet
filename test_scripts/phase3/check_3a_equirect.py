@@ -1,5 +1,5 @@
 """
-Check for stage 3a (equirectangular warp).  Usage: python test_scripts/check_3a_equirect.py [width]
+Check for stage 3a (equirectangular warp).  Usage: python test_scripts/phase3/check_3a_equirect.py [width]
 Prints PASS/FAIL per check; exit code 1 if any fails.  Saves check_out/3a_*.png.
 """
 import glob, re, sys, os, time

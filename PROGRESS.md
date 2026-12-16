@@ -207,9 +207,9 @@ LUT vs exact fit: 0.12-0.31 dE.
 
 | Stage | Status | Check script |
 |---|---|---|
-| 3a equirectangular warp | done | `test_scripts/check_3a_equirect.py` |
-| 3b baseline panorama | done | `test_scripts/check_3b_baseline.py` |
-| 3c features per patch | - | - |
+| 3a equirectangular warp | done | `test_scripts/phase3/check_3a_equirect.py` |
+| 3b baseline panorama | done | `test_scripts/phase3/check_3b_baseline.py` |
+| 3c features per patch | done | `test_scripts/phase3/check_3c_features.py` |
 | 3d mesh deformation (Eq. 16-21) | - | - |
 | 3e render warped target | - | - |
 | 3f seam search (Eq. 26) | - | - |
@@ -223,7 +223,7 @@ angle theta; top = north pole = lens-1 axis, bottom = south pole, overlap across
 (0.1 deg/cell), maps built in about 2 s. Only rows each lens can see are projected.
 Also changed: `fisheye_model.unproject_pixels` clamps theta at 0 (Eq. 2's `a1` makes theta(r=0) = a1, about -1e-3 rad).
 
-`python test_scripts/check_3a_equirect.py` (all PASS):
+`python test_scripts/phase3/check_3a_equirect.py` (all PASS):
 - full sphere coverage: 0 uncovered cells of 6.48 M;
 - overlap band 74.6-104.6 deg (FOV allows up to 74.0-105.5); overlap exists at every longitude (thickness min 13.2, median 29.6, max 30.2 deg);
 - north pole maps to the lens-1 centre (0.02 px); lens-2 axis is 0.280 deg from -Z and projects 2.39 px from its centre;
@@ -254,7 +254,7 @@ multiband blending, stages 3f-3g); it is the "before" picture that 3c-3e must im
   let shot 876 through (pair dE 9.5 -> 8.2 while ring-level agreement worsened 3.9 -> 6.2).
 - `EquirectMaps.core_overlap(rim_margin_px)`: overlap cells 100 px away from both lens edges (the vignetted rims are not scene colour).
 
-`python test_scripts/check_3b_baseline.py` (all PASS; about 8 s per shot):
+`python test_scripts/phase3/check_3b_baseline.py` (all PASS; about 8 s per shot):
 - weights in [0, 1], lens-only cells keep their lens, weight ramps monotonically 1.00 -> 0.00 across 302 rows, continuous across the longitude wrap;
 - panorama has no holes (100% of covered cells non-black); outside the overlap the blend equals each lens;
 - **no theta band imprinted on lens 1**: mean L\* change 64-72: +0.0, 72-80: -0.5, 80-88: -0.9, 88-96: -0.9 (limit |3|);
@@ -271,6 +271,29 @@ Visual check (shot 729, `check_out/3b_pano_photometric.png`): smooth across the 
 the cabinet join line) look doubled, as expected from the 1.4 deg ring offset (stages 3c-3e). Open points: the colour gate's
 ring-level condition (2) is not exercised by any shot after the intensity fix (condition (1) already rejects all six), so it is
 retained as a safeguard but currently untested on real data.
+
+
+### 3c. Features per mesh patch (`stitching/mesh.py`, `stitching/features.py`)
+- `Mesh(W, H, rows, cols)`: m x n uniform mesh on I_T in pixel-index coordinates; `cols` UNIQUE vertex columns, the last patch
+  column reuses column 0 with an x offset of +W (paper: left and right edges are the same edge). Patch vertices V1..V4 = TL, BL, BR, TR
+  (centre is on the R90 side of every edge, so alpha/beta of Eq. 17 are well defined). `locate` gives the patch and the bilinear
+  weights (Eq. 16), `interpolate` gives F_hat from deformed vertices, `centroids` gives the intensity-weighted O_k and its bilinear (s,t).
+- `find_features`: matcher registry (`MATCHERS`); default SIFT (mutual NN + ratio 0.8) on the I_T / I'_T strips; then a gate against the
+  local (azimuth-sector) median displacement, 1.0 deg. **ADAPTATION**: the paper only cites [28] for features; LightGlue (your
+  `utils/feature_matching.py`) needs torch, not installed, so register it in `MATCHERS` later.
+- **ADAPTATION, tuned on dev data**: SIFT contrastThreshold 0.01 and a 30 px rim margin. First run with 0.04 and the 100 px photometric margin
+  gave 8-62 matches per shot (check failed: need >= 100). Sweep (4 shots, gated matches): contrast 0.04: 89/56/152/51; 0.02: 142/97/178/70;
+  0.01: 254/182/288/166; 0.005: 416/275/417/333, all with median dtheta 1.1-1.3 deg, so the extra matches are real.
+- `python test_scripts/phase3/check_3c_features.py 8` (all PASS):
+  - mesh: weights sum to 1 (err 2e-16), sum w_i V_i reproduces points incl. the wrap column (9e-13 px), centre on the R90 side of all four edges,
+    intensity centroid moves to the bright side ((s,t) = (0.82, 0.50)), black patch falls back to the centre;
+  - matcher on a synthetic known smooth displacement field: 1371 matches, median error 0.11 cells, 99% within 2 cells;
+  - real pairs, 8 shots: 166-291 gated matches per shot (mean 238), 67-83% of mutual matches kept; median dphi within 0.17 deg of 0, median dtheta
+    +1.08..+1.46 deg, the same as the 3a ring check; matches fall in 58-98 distinct patches per shot (of 1800).
+- Check design finding (assumption was wrong, not the code): the first coverage criterion, >= 20 matches in every 30-deg sector, failed in sectors
+  60-120 deg (13-16 matches vs 100-350 elsewhere). Overlap area per sector is uniform (18-26 deg thick), so it is not geometry; the scene there is a
+  saturated light fixture and a blank wall. Replaced by (a) no empty sector and (b) match density tracks texture: Spearman rho = 0.52 (weak but
+  positive). Consequence for 3d: sparse sectors must be carried by the structure term (E_s) and an identity prior.
 
 ## 6. Not done
 

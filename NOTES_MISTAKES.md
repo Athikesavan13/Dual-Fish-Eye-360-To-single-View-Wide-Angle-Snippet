@@ -70,7 +70,7 @@ Evidence (margin sweep, lens-1 L* change at theta 72-80 deg): margin 0 gives -20
 140 gives -0.5, 200 leaves no samples at the sensor-clipped longitudes. Correction range went from
 -43..+37 to -14.5..+7.8 L*; guard hits from 2-3% to 0.35% or less.
 
-Check now: test_scripts/check_3b_baseline.py, item "no theta band imprinted on lens 1"
+Check now: test_scripts/phase3/check_3b_baseline.py, item "no theta band imprinted on lens 1"
 (mean L* change per theta band stays under 1).
 
 ---------------------------------------------------------------------------------------------------
@@ -135,7 +135,7 @@ phi2_corr = phi1 + np.pi         # wrong: lens 2 looks the other way, so theta2 
 
 Fix: no angle shortcut. Lens 2 is reached through the measured rotation (calib.json
 `R_rel_lens1_to_lens2`, about diag(-1, 1, -1)) in calibration/rig.py (`sphere_to_px2`, `px2_to_sphere`).
-Check: test_scripts/check_3a_equirect.py (ray round trip 1.5e-6 deg; 645 matches median dphi +0.021 deg).
+Check: test_scripts/phase3/check_3a_equirect.py (ray round trip 1.5e-6 deg; 645 matches median dphi +0.021 deg).
 
 ---------------------------------------------------------------------------------------------------
 
@@ -207,3 +207,24 @@ The file and checkerboard.py are unused dead code and could be removed.
                                                                        |
                                               [3c-3e mesh warp: fixes M2]
 ```
+
+---------------------------------------------------------------------------------------------------
+
+## M9. Stage 3c: too few matches because I reused the photometric rim margin for the matcher (FIXED)
+
+Symptom. First run of check_3c: 8-62 gated matches per shot (need >= 100), and a coverage check failed.
+Cause. Two inherited parameters, both wrong for matching: the 100 px rim margin (made for the intensity fit; leaves a 2-degree strip
+for the matcher) and SIFT's default contrastThreshold 0.04 (too high for a low-contrast, vignetted indoor scene).
+
+```python
+# stitching/features.py, first version
+def sift_matcher(g1, g2, mask, nfeatures=8000, ratio=0.8):      sift = cv2.SIFT_create(nfeatures=nfeatures)
+def find_features(..., erode_px=12, margin_px=100, **kw):
+```
+```python
+# fixed
+def sift_matcher(g1, g2, mask, nfeatures=8000, ratio=0.8, contrast=0.01):   sift = cv2.SIFT_create(nfeatures=nfeatures, contrastThreshold=contrast)
+def find_features(..., erode_px=12, margin_px=30, **kw):
+```
+Also: the check's "every 30-deg sector has >= 20 matches" assumed uniform scene texture; replaced by "no empty sector" plus "density tracks
+texture" (see PROGRESS.md 3c). Files: stitching/features.py, test_scripts/phase3/check_3c_features.py.
