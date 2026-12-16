@@ -400,14 +400,16 @@ flagged in `info`: fewer than 30 matches -> identity warp; no closed seam inside
 ### 3i. Upright 360 view (`stitching/upright.py`, `main.py`)  (added after the user saw the 3h output; see NOTES_MISTAKES M13)
 
 3a-3h work in a layout whose poles are the two lens axes (one overlap ring along the equator).  That is internal.  3i resamples the same sphere into the
-standard layout: lens 1 at the centre column, lens 2 at the left/right edges, world up = top row, overlaps = vertical bands at lon +-90 deg.
+layout of a dual-fisheye 360 picture: LEFT half (column 1) = the lens-1 hemisphere with its axis at x = W/4, RIGHT half (column 2) = the lens-2
+hemisphere with its axis at x = 3W/4, world up = top row, overlaps = vertical bands at the middle line and at the left/right edge.  (First attempt put lens 1 at
+the picture centre and split lens 2 over both edges; the user corrected that: "lens 1 in column 1, lens 2 in column 2".  `--lens1-lon 0` gives that variant.)
 "Up" is a mounting property, given in the lens-1 frame: `--up 0 1 0` (default; the MeetingRoom shots are upside down in both lenses, ceiling at the image
 bottom).  An upright-mounted camera would use `--up 0 -1 0`.  ADAPTATION (the paper does not model it).  `python main.py a.png b.png out.png` writes the
 upright view; `--working-layout` writes the internal one.
 
-Check: `python3 test_scripts/phase3/check_3i_upright.py 12`.  Expected (all PASS): basis orthonormal and not mirrored (right = image -x); centre = lens-1
-axis, left edge = lens-2 axis, top row = world up (all within 1e-3); an analytic direction field survives the resampling (max error 0.011 levels); lens-1
-image-bottom pixel in the upper half, image-top in the lower half, image-right left of centre; overlap bands at lon +-90 (100%) and none at 0 / 180; 100%
+Check: `python3 test_scripts/phase3/check_3i_upright.py 12`.  Expected (all PASS): basis orthonormal and not mirrored (right = image -x); middle of the left half = lens-1
+axis, middle of the right half = lens-2 axis, top row = world up (all within 1e-3); left half seen by lens 1 and right half by lens 2 (100%); an analytic direction field survives the resampling (max error 0.011 levels); lens-1
+image-bottom pixel in the upper half, image-top in the lower half, image-right left of centre; overlap bands at the middle line and the edge (100%) and none at the middle of either half; 100%
 coverage; per shot: solid-angle-weighted mean level unchanged (0.00), no wrap seam (median jump 1 vs 1), ceiling lights in the top third (156-178 vs 101-125).
 Limits: bicubic resampling a second time costs a little sharpness (not measured separately); the strongest check of "upright" for a new camera is still to look
 at the picture.

@@ -308,3 +308,16 @@ Lesson: view the final image in the orientation the user will see, not only numb
 Two of its first-run failures were the check's fault, not the code's: mean level compared per cell (the two layouts weight cells differently; now solid-angle
 weighted) and a mean wrap-jump fooled by a genuine pillar edge on the wrap column (now a median).  Files: stitching/upright.py, main.py,
 test_scripts/phase3/check_3i_upright.py.
+
+Second correction to the same item (user, after seeing the first fix): the first upright view still was not the wanted arrangement.  I had put lens 1 at the
+centre of the picture and split lens 2 across the left and right edges.  Wanted: column 1 = the lens-1 hemisphere, column 2 = the lens-2 hemisphere, i.e. each
+3a strip turned so that its lens axis sits in the middle of its own half.  Causing line was a single constant, the longitude of the lens-1 axis:
+```python
+lon = ((np.arange(W) + 0.5) / W - 0.5) * 2 * np.pi                                  # lens-1 axis at the centre column
+```
+```python
+lon = ((np.arange(W) + 0.5) / W - 0.5) * 2 * np.pi - np.radians(lens1_lon_deg)      # lens1_lon_deg = -90 -> lens-1 axis at x = W/4 (left half)
+```
+The check asserted the wrong layout too (it encoded my reading), so it passed; it now also tests that the left half is seen by lens 1 and the right half by lens 2
+(100% each), and that the overlaps are at the middle line and the edge.  Lesson: when the user describes the picture they want, restate it as a concrete
+pixel-position test (which lens at which x) before writing code.
