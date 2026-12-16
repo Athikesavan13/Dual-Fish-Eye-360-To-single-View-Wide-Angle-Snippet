@@ -203,7 +203,7 @@ worse when less regularised). Ring azimuth-profile RMS before -> after (LUT): 72
 781: 6.87 -> 5.71; 813: 3.92 -> 4.11; 845: 4.32 -> 4.72; 876: 3.53 -> 3.38: mixed, 4 of 6 slightly better, 2 worse.
 LUT vs exact fit: 0.12-0.31 dE.
 
-## 5. Step 3: stitching (done: 3a-3h, one commit per stage, each with a check script in test_scripts/phase3/)
+## 5. Step 3: stitching (done: 3a-3i, one commit per stage, each with a check script in test_scripts/phase3/)
 
 | Stage | Status | Check script |
 |---|---|---|
@@ -396,6 +396,21 @@ flagged in `info`: fewer than 30 matches -> identity warp; no closed seam inside
 - What this does NOT show: (1) everything is on one stand-in dataset with a calibration whose rim (theta 90-105 deg) is an unverified extrapolation; (2) the ~1.4 px feature floor is
   parallax the smooth mesh cannot remove, objects close to the rig will still ghost; (3) the colour transfer (Eq. 13-15) was gated off in all shots (no real colour cast in this data);
   (4) no comparison with the paper's numbers (Tables III-VI are not in the text I have) and no video (Eq. 22-25).
+
+### 3i. Upright 360 view (`stitching/upright.py`, `main.py`)  (added after the user saw the 3h output; see NOTES_MISTAKES M13)
+
+3a-3h work in a layout whose poles are the two lens axes (one overlap ring along the equator).  That is internal.  3i resamples the same sphere into the
+standard layout: lens 1 at the centre column, lens 2 at the left/right edges, world up = top row, overlaps = vertical bands at lon +-90 deg.
+"Up" is a mounting property, given in the lens-1 frame: `--up 0 1 0` (default; the MeetingRoom shots are upside down in both lenses, ceiling at the image
+bottom).  An upright-mounted camera would use `--up 0 -1 0`.  ADAPTATION (the paper does not model it).  `python main.py a.png b.png out.png` writes the
+upright view; `--working-layout` writes the internal one.
+
+Check: `python3 test_scripts/phase3/check_3i_upright.py 12`.  Expected (all PASS): basis orthonormal and not mirrored (right = image -x); centre = lens-1
+axis, left edge = lens-2 axis, top row = world up (all within 1e-3); an analytic direction field survives the resampling (max error 0.011 levels); lens-1
+image-bottom pixel in the upper half, image-top in the lower half, image-right left of centre; overlap bands at lon +-90 (100%) and none at 0 / 180; 100%
+coverage; per shot: solid-angle-weighted mean level unchanged (0.00), no wrap seam (median jump 1 vs 1), ceiling lights in the top third (156-178 vs 101-125).
+Limits: bicubic resampling a second time costs a little sharpness (not measured separately); the strongest check of "upright" for a new camera is still to look
+at the picture.
 
 ## 6. Not done
 

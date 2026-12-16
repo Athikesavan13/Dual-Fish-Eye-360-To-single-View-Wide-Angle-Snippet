@@ -277,3 +277,34 @@ def seam_allowed(E, valid_hat, margin_px=30, erode_px=5):
 ```
 Also: cv2.Sobel does not support BORDER_WRAP (crashed the first run); columns are padded by hand in `edge_energy`.  Files: stitching/seam_carving.py,
 test_scripts/phase3/check_3f_seam.py.
+
+---------------------------------------------------------------------------------------------------
+
+## M13. Output layout: lens axes at the poles, picture not upright (found by the user on viewing the result; fixed in 3i)
+
+Symptom. The panorama written by stages 3a-3h showed one fisheye filling the whole top half and the other the whole bottom half, rotated and with the
+ceiling at the bottom (the raw shots are upside down in both lenses).  It was an internal layout, not the 360 view a viewer expects.  I reported "no holes,
+no seam, sharper" and never looked at the picture as a viewer would; every check was written against the same layout, so none could notice it.
+
+Cause (stitching/projection.py, design of 3a): the sphere's polar axis was chosen as the lens-1 optical axis.
+```python
+# stitching/projection.py (3a): theta measured from the lens-1 axis; row 0 = lens-1 axis, last row = lens-2 axis
+self.theta = (np.arange(H) + 0.5) / H * np.pi
+D = theta_phi_to_ray(TH, PH)            # (sin t cos p, sin t sin p, cos t) in the LENS-1 frame
+```
+That layout is kept on purpose for stages 3c-3g (the overlap is one clean horizontal ring, which the mesh, the periodic left/right edges and the seam DP rely
+on).  Wrong was only that it was also the final output.
+
+Fix (new file stitching/upright.py; main.py): a last step that resamples the same sphere with world UP as the pole, lens 1 at the centre column, lens 2 at the
+left/right edges, overlaps as vertical bands at lon +-90 deg.
+```python
+f, r, u = upright_basis(up, forward)            # up = (0,1,0) in the lens-1 frame: image-DOWN is world up for these upside-down shots; r = f x u (not mirrored)
+d = cos(lat)cos(lon) f + cos(lat)sin(lon) r + sin(lat) u
+theta = arccos(d_z);  phi = atan2(d_y, d_x) % 2pi          # back into the working layout
+out = cv2.remap(padded_pano, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_WRAP)
+```
+The "up" vector is a property of how the camera is mounted (ADAPTATION, `--up X Y Z` in main.py), not something the paper models.
+Lesson: view the final image in the orientation the user will see, not only numbers.  Check: test_scripts/phase3/check_3i_upright.py.
+Two of its first-run failures were the check's fault, not the code's: mean level compared per cell (the two layouts weight cells differently; now solid-angle
+weighted) and a mean wrap-jump fooled by a genuine pillar edge on the wrap column (now a median).  Files: stitching/upright.py, main.py,
+test_scripts/phase3/check_3i_upright.py.
