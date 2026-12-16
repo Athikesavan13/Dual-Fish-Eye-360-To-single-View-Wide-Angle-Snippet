@@ -210,7 +210,7 @@ LUT vs exact fit: 0.12-0.31 dE.
 | 3a equirectangular warp | done | `test_scripts/phase3/check_3a_equirect.py` |
 | 3b baseline panorama | done | `test_scripts/phase3/check_3b_baseline.py` |
 | 3c features per patch | done | `test_scripts/phase3/check_3c_features.py` |
-| 3d mesh deformation (Eq. 16-21) | - | - |
+| 3d mesh deformation (Eq. 16-21) | done | `test_scripts/phase3/check_3d_mesh.py` |
 | 3e render warped target | - | - |
 | 3f seam search (Eq. 26) | - | - |
 | 3g multiband blending | - | - |
@@ -294,6 +294,29 @@ retained as a safeguard but currently untested on real data.
   60-120 deg (13-16 matches vs 100-350 elsewhere). Overlap area per sector is uniform (18-26 deg thick), so it is not geometry; the scene there is a
   saturated light fixture and a blank wall. Replaced by (a) no empty sector and (b) match density tracks texture: Spearman rho = 0.52 (weak but
   positive). Consequence for 3d: sparse sectors must be carried by the structure term (E_s) and an identity prior.
+
+
+### 3d. Mesh deformation (`stitching/mesh_deformation.py`)
+Unknowns are the vertex displacements u (periodic columns). E_f = |sum_i w_i u_i - (F' - F)|^2 (Eq. 16); E_s per patch over the four
+triangles (TL-BL, BL-BR, BR-TR, TR-TL) = |O_hat - (V_a + alpha dV + beta R90 dV)|^2 (Eq. 17-20), O_hat the bilinear combination of the
+deformed vertices with the intensity-weighted centroid's coordinates; E_I = gamma1 E_f + gamma2 E_s (Eq. 21) solved with scipy sparse
+`spsolve`; boundary: top-edge y fixed, left/right edge periodic.
+- **Correction of the printed text**: Eq. 17 prints alpha = (O - V1).(V2 - V1) / |V2 - V1|; Eq. 18 then does not reproduce O at zero
+  deformation. The division must be by |V2 - V1|^2 (checked: reproduction error 3.6e-15 px).
+- **ADAPTATION** gamma1 = 1, gamma2 = 1 (not in the text) from the sweep below; identity prior gamma0 = 1e-3 (frees nothing, removes the free
+  similarity motion of featureless regions); Huber IRLS (4 passes, 5 px) on E_f.
+- `python test_scripts/phase3/check_3d_mesh.py 8` (all PASS):
+  - operators (synthetic): E_s = 0 for a global translation (9e-16) and for a similarity transform of one patch (1.5e-13; the neighbouring patch
+    reads 7.4 px, so the term is not trivially zero); shear gives 7.5 px; no features gives u = 0; top row u_y = 0 exactly; periodic seam:
+    displacement 9.0/13.0 at x = W-40, W-3, 3, 40; known smooth field recovered on held-out features (median 0.11 px, p90 0.57 px);
+    with 10% gross outliers held-out error L2 3.54 px vs IRLS 0.38 px (this justifies the adaptation); E_I 8.75e4 -> 699.
+  - real pairs, 8 shots (1 px = 0.1 deg): median feature offset 12.5 px unwarped -> **4.40 px** with a whole 60-deg sector held out
+    (worst shot ratio 0.45), **1.54 px** with 25% interleaved features held out (worst 1.74); fit on all features 1.2-1.5 px.
+  - no folded patch (smallest corner-area ratio 0.91), |u| max <= 1.02 x the largest feature shift.
+  - sweep (leave-sector-out / interleaved, px): 15x30: g2 0.1 3.97/1.72, 1 4.18/1.90, 10 6.47/2.63; 30x60: 5.07/1.04, 4.40/1.54, 6.68/2.63;
+    45x90: 6.43/0.99, 4.76/1.41, 6.69/2.61. Flat between g2 0.1 and 1; chosen 30x60 and g2 = 1 as the middle (not the minimum of either column).
+- Reading: the ~1.4 px interleaved floor is what a smooth mesh cannot remove (parallax scatter); 4.4 px is the cost of extrapolating into a
+  sector without matches (blank wall / saturated lamp in this scene).
 
 ## 6. Not done
 
