@@ -213,7 +213,7 @@ LUT vs exact fit: 0.12-0.31 dE.
 | 3d mesh deformation (Eq. 16-21) | done | `test_scripts/phase3/check_3d_mesh.py` |
 | 3e render warped target | done | `test_scripts/phase3/check_3e_render.py` |
 | 3f seam search (Eq. 26) | done | `test_scripts/phase3/check_3f_seam.py` |
-| 3g multiband blending | - | - |
+| 3g multiband blending | done | `test_scripts/phase3/check_3g_blend.py` |
 | 3h evaluation | - | - |
 
 ### 3a. Equirectangular warp (`stitching/projection.py`)
@@ -357,6 +357,22 @@ at once with closure enforced (end row within one row of the start). Mask: rows 
     gray difference along the seam 5.43 vs 5.70 for the mid-line (better in 3 shots, slightly worse in 3: 754, 813, 845).
 - Honest reading: the seam does what Eq. 26 asks (it follows structure: gradient mismatch 17x lower than a straight line) but it is not a large brightness gain over the
   mid-line; hiding the remaining difference is the job of 3g (multiband blending).
+
+
+### 3g. Multiband blending (`stitching/blending.py`)
+Burt-Adelson Laplacian-pyramid blend (the paper's refs [25], [33]): each band of the two images is mixed with the same band of the Gaussian-blurred seam mask, then collapsed;
+levels = 5 (transition about 2^5 px). Columns are padded with the opposite edge (longitude wrap), rows by replication; only rows within 96 px of the seam are blended,
+the rest is copied. (Laplacian pyramids are used here only for blending, not for modelling intensity.)
+- **ADAPTATION** `fill_invalid`: each image is extended into its invalid area by the nearest valid pixel before the pyramids, so the black outside a lens does not enter the
+  low bands. Honest size of the effect: with a seam 20 px from a black area the output is off by 7 levels without the fill and 0 with it; on the real pairs (seam >= 30 px
+  from the lens edge) there is no measurable difference (4 vs 4 dark pixels), so it is a cheap safeguard rather than a measured gain.
+- `python test_scripts/phase3/check_3g_blend.py 6` (all PASS):
+  - synthetic: pyramid reconstructs the image exactly; mask of all ones / zeros returns A / B; identical inputs return the same image; more than 96 px from the seam the output is
+    exactly the chosen source; a circular shift of the panorama (seam crossing the longitude edge) gives the shifted output (max diff 1); a flat 60 -> 200 step transitions over
+    74 px with 0 overshoot (levels 1 / 3 / 5: 4 / 18 / 74 px); fill_invalid equals brute-force nearest valid pixel;
+  - real pairs, 6 shots: the step across the seam (gray levels, rows s+2 vs s-2) falls from 7.76 with a hard mask to 4.56, the natural gradient of the images there is 4.32
+    (so what is left is image content); 0.04-0.13% of band pixels leave the inputs' range by more than 12 levels. Level sweep (mean jump, shot 729): 1: 7.14, 3: 5.14, 5: 4.78, 7: 4.79.
+- Visual (check_out/3g_full.png): a clean 360 x 180 panorama, the equator seam is not visible at full-image scale.
 
 ## 6. Not done
 
