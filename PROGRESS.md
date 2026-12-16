@@ -177,9 +177,47 @@ resolution) -> per-colour weighted regression (Eq. 13) -> `f_T(q(R)) = M q(R)` (
 
 ---
 
-## 5. Not done
+## 5. Step 3: stitching (in progress; one commit per stage, each with a check script)
 
-- Phase 3: equirectangular warp, mesh deformation (Eq. 16-21), seam carving + multiband blending (Eq. 26).
+| Stage | Status | Check script |
+|---|---|---|
+| 3a equirectangular warp | done | `test_scripts/check_3a_equirect.py` |
+| 3b baseline panorama | - | - |
+| 3c features per patch | - | - |
+| 3d mesh deformation (Eq. 16-21) | - | - |
+| 3e render warped target | - | - |
+| 3f seam search (Eq. 26) | - | - |
+| 3g multiband blending | - | - |
+| 3h evaluation | - | - |
+
+### 3a. Equirectangular warp (`stitching/projection.py`)
+`EquirectMaps(rig, width)` precomputes, once per calibration, the source pixel of every panorama cell in each lens, plus
+validity masks; `warp1` / `warp2` are then one `cv2.remap`. Grid: width = 2*height; column <-> longitude phi, row <-> polar
+angle theta; top = north pole = lens-1 axis, bottom = south pole, overlap across the equator (paper Fig. 5). Default 3600x1800
+(0.1 deg/cell), maps built in about 2 s. Only rows each lens can see are projected.
+Also changed: `fisheye_model.unproject_pixels` clamps theta at 0 (Eq. 2's `a1` makes theta(r=0) = a1, about -1e-3 rad).
+
+`python test_scripts/check_3a_equirect.py` (all PASS):
+- full sphere coverage: 0 uncovered cells of 6.48 M;
+- overlap band 74.6-104.6 deg (FOV allows up to 74.0-105.5); overlap exists at every longitude (thickness min 13.2, median 29.6, max 30.2 deg);
+- north pole maps to the lens-1 centre (0.02 px); lens-2 axis is 0.280 deg from -Z and projects 2.39 px from its centre;
+- ray round trip through each lens: 1.5e-6 deg;
+- real photos (6 shots, 645 inlier SIFT matches on the panorama overlap): median dphi +0.021 deg (mirror/rotation correct),
+  median dtheta +1.41 deg (the known 1-2 deg ring offset that 3c-3e must remove).
+Visual check: lens-1 and lens-2 panoramas show the same lights and surfaces at the same longitudes across the equator.
+
+Findings (properties of the data, not bugs; my first version of the check assumed otherwise and was corrected):
+1. **The sensor frame clips the image circle.** The circle is about 1720 px (theta 105.5 deg) but the frame edge is only 1612 px
+   from the centre along the 4 axis directions (theta about 96 deg). So the overlap is 30 deg wide on the diagonals but only
+   13 deg at the narrowest longitude (about 269 deg); the panorama shows scallops at longitudes 0/90/180/270. Later stages
+   (matching, mesh, seam) must expect a thinner overlap there.
+2. **Lens 2's axis is tilted 0.28 deg from the south pole** (`R_rel` is measured, not exactly diag(-1,1,-1)); within the
+   0.84 deg pair-to-pair spread of `R_rel`. The paper's "south pole" convention holds only approximately.
+3. **`a1` offset.** Eq. 2 has a free `a1`, so the optical axis ray lands 2.4 px (lens 2) from the fitted centre; harmless.
+
+## 6. Not done
+
+- Step 3 stages 3b-3h (see the table in Section 5).
 - Phase 4: temporal consistency for video (Eq. 22-25).
 - `concentric_calibration.py` and `checkerboard.py` are unused (old model).
 - Real-camera `calib.json` (same schema) to replace the dev stand-in.

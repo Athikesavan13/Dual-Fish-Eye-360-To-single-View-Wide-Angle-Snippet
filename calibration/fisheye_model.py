@@ -61,7 +61,8 @@ def unproject_pixels(pixels, center, coeffs):
     du, dv = p[:, 0] - center[0], p[:, 1] - center[1]
     r = np.hypot(du, dv)
     phi = np.mod(np.arctan2(dv, du), 2 * np.pi)
-    return theta_of_r(coeffs, r), phi
+    # a1 != 0 makes theta(r=0) = a1 (|a1| ~ 1e-3 rad); a ray cannot have a negative polar angle
+    return np.maximum(theta_of_r(coeffs, r), 0.0), phi
 
 
 def theta_phi_to_ray(theta, phi):
