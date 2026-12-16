@@ -41,3 +41,24 @@ class DualFisheye:
     def overlap_theta_range(self):
         """theta1 range (rad) seen by BOTH lenses: [pi - theta_max2, theta_max1]."""
         return np.pi - self.theta_max2, self.theta_max1
+
+    def overlap_strip(self, step_deg=0.05):
+        """
+        Sampling grid of the overlap on the shared sphere: rows = theta1 in [pi-theta_max2, theta_max1],
+        cols = phi in [0, 2pi).  Returns dict(theta, phi, px1, px2 (H,W,2 float32), valid (H,W) bool, step_deg).
+        Resampling either lens with cv2.remap(img, px[...,0], px[...,1], ...) gives two images on the SAME grid.
+        """
+        lo, hi = self.overlap_theta_range()
+        th = np.radians(np.arange(np.degrees(lo), np.degrees(hi), step_deg))
+        ph = np.radians(np.arange(0, 360, step_deg))
+        TH, PH = np.meshgrid(th, ph, indexing="ij")
+        D = theta_phi_to_ray(TH, PH).reshape(-1, 3)
+        px1 = self.sphere_to_px1(D).reshape(TH.shape + (2,)).astype(np.float32)
+        px2 = self.sphere_to_px2(D).reshape(TH.shape + (2,)).astype(np.float32)
+
+        def ok(px, c, R):
+            r = np.hypot(px[..., 0] - c[0], px[..., 1] - c[1])
+            return (r < R - 8) & (px[..., 0] >= 0) & (px[..., 0] < self.size[0] - 1) & \
+                   (px[..., 1] >= 0) & (px[..., 1] < self.size[1] - 1)
+        valid = ok(px1, self.c1, self.circle1) & ok(px2, self.c2, self.circle2)
+        return dict(theta=th, phi=ph, px1=px1, px2=px2, valid=valid, step_deg=step_deg)

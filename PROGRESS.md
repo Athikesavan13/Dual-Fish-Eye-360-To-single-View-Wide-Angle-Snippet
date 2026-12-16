@@ -1,0 +1,186 @@
+# Progress: Phase 1 (calibration), Phase 2a (intensity), Phase 2b (colour transfer)
+
+Paper: Lo et al., "Efficient and Accurate Stitching for 360° Dual-Fisheye Images and Videos", IEEE TIP 2022, vol. 31.
+Dev data: Insta360 MeetingRoom dataset (COLMAP model in `model/`). It is a **stand-in**: the real camera's
+calibration will be supplied later in the same `calib.json` schema.
+
+Legend: **PAPER** = follows the printed equation. **ADAPTATION** = my choice where the data or paper text
+required one. Adaptations are marked in the code.
+
+---
+
+## 1. Corrections found in the original repo (against the paper text)
+
+| Item | Original repo | Paper |
+|---|---|---|
+| Lens model | `r = poly(theta)` | Eq. 2: `a1 + a2 r + ... + a6 r^5 = f*theta` (theta = poly(r)) |
+| Eq. 5 (curvature radius) | `abs(1 - Cd.Cdd) / abs(Cdd)^1.5` | `abs(1 - Cd.Cd)^(3/2) / abs(Cdd)` |
+| Concentric constraint (Eq. 7-8) | residuals identically 0 / pull L to 0, helpers never called | E over L, tau1, tau2, phi; LM over c1,c2,a1,a2,L |
+| Checkerboard / reprojection | board coords projected directly (no pose) | needs per-picture pose |
+| Sphere geometry (Eq. 9) | same theta, phi+pi | lens-1 centre = north pole, lens-2 = south pole, so theta2 = pi - theta1 |
+| theta range | clipped to pi/2 | lens FOV is about 211 deg, overlap is at theta >= 90 deg |
+| Eq. 10 gains | (retracted earlier) | per-m closed form is what the repo already had; matches the paper |
+| Eq. 12 application | overlap only, ratio clipped to 0.5..1.5 | whole image, no clamp (fixed, with a taper adaptation) |
+| Colour output | `uint8` truncation in `linear_to_srgb`; RGB mean/std 'histogram' transfer not in the paper | rounded; histogram transfer removed |
+| Eq. 14 feature vector | 9th term `zeta^2 h^2` (invented) | `[l, z, h, zh, z^2, h^2, sqrt(zh), cbrt(z^2 h), cbrt(z h^2)]` (**fixed**, Section 4) |
+| Eq. 13 weights | one global M, weight from distance between the pair members | per pixel R: `1/||q(R_k) - q(R)||^2` (**fixed**, Section 4) |
+
+---
+
+## 2. Phase 1: calibration (done for dev data)
+
+Per-lens model and fit (Eq. 2-3), shared-sphere rig. The concentric swivel calibration (Eq. 4-8) is **not built**: the
+real camera's calibration will be supplied.
+
+Files: `calibration/fisheye_model.py`, `calibration/colmap_io.py`, `calibration/single_lens.py`,
+`calibration/rig.py`, `test_scripts/run_calibration.py` -> `calib.json` (schema 3), `test_scripts/check_ring.py`.
+
+### Results
+
+| | lens 1 | lens 2 |
+|---|---|---|
+| fitted centre (px) | (1612.05, 1616.24) | (1612.11, 1615.65) |
+| RMS reprojection | 3.02 px | 3.32 px |
+| RMS, overlap band (theta/(pi/2) 0.85-1.0) | 4.74 px | 4.71 px |
+| COLMAP's own model, same points | 0.77 px | 0.83 px |
+| image-circle radius (measured) | 1721.5 px | 1716.5 px |
+| theta_max / FOV | 105.5 deg / 210.9 deg | 106.0 deg / 212.0 deg |
+
+- The gap to COLMAP (3 px vs 0.8 px) is the **isotropic model's limit**: COLMAP's lens has fx != fy (998.7 vs 1006.5).
+  COLMAP's own model forced to fx = fy gives 3.4-3.7 px (lens 1).
+- Lens-to-lens rotation `R_rel` is about diag(-1, +1, -1) (180 deg about Y), from 97 COLMAP pairs
+  (spread: median 0.84 deg, max 1.7 deg). **ADAPTATION**. It gives theta2 = pi - theta1, phi2 = pi - phi1.
+- Round trip pixel -> ray -> pixel: max error 1.5e-12 px; theta(r) is monotone out to the circle edge.
+- `baseline_L` is omitted: COLMAP centres cannot measure it (L about 1.5% of the swivel radius, noisy).
+
+### Trajectory check (why the concentric step is not built on COLMAP data)
+Both lens trajectories are planar (swivel-like), but not clean circles (circle-fit residual about 24% of radius),
+L(t) varies by about 37%, some poses repeat, and Eq. 6's arccos is near its singularity (L about 0.015 tau).
+
+### Known limitation: the ring is extrapolated
+COLMAP triangulates only theta <= 90 deg (observed max is exactly 90.0). The overlap ring (theta 74-106 deg) is
+**polynomial extrapolation**, unverified on this data.
+
+### Ring check (`check_ring.py`, 12 shots, 3453 matches, 65% within a 2 deg gate)
+
+| theta1 band | median displacement | mean dtheta | mean dphi | extrapolating lens |
+|---|---|---|---|---|
+| 78-82 | 1.75 deg (about 30 px) | +1.65 | +0.15 | lens 2 |
+| 82-86 | 1.51 | +1.40 | +0.12 | lens 2 |
+| 86-90 | 1.23 | +1.14 | +0.04 | lens 2 (slightly) |
+| 90-94 | 1.35 | +1.27 | +0.01 | lens 1 (slightly) |
+| 94-98 | 1.64 | +1.57 | +0.10 | lens 1 |
+| 98-102 | 1.74 (n = 13) | +1.53 | +0.14 | lens 1 |
+
+- Azimuth is aligned (dphi about 0); the error is nearly all in theta, always positive, 0.7-1.7 deg
+  (about 20-30 fisheye px), growing away from the equator.
+- Cannot separate **parallax** (baseline along the optical axis, depth dependent) from **extrapolation error**:
+  dtheta varies by direction (0.73-1.60) and shot (0.84-1.71) but is never near zero.
+- No gross failure (nothing diverges, everything within about 2 deg). Phase 3 (mesh deformation) is meant to absorb this.
+
+---
+
+## 3. Phase 2a: intensity compensation (Eq. 9-12), done
+
+File: `photometric/intensity_model.py`; test: `test_scripts/test_intensity.py`.
+Target = lens 1, reference = lens 2.
+
+Implemented per the paper: low-passed L* on the shared sphere, SH order 3 (9 functions), per-m gains (Eq. 10
+closed form), delta_l = sum g_m b_m Y_m (Eq. 11), I_c = |(l + dl)/l| * I on the whole image (Eq. 12).
+SH basis check: orthonormal on the full sphere (max |G - I| = 0.003).
+
+### Deviations
+1. **Fit region (ADAPTATION).** b and b' are fitted on the overlap, not each lens's whole image.
+   Whole-image fits compare different scene content and made the ring worse in all 6 shots (profile RMS 5.50 -> 6.38).
+2. **Taper (ADAPTATION).** The gains are only constrained on the overlap, so delta_l is faded to 0 over 10 deg of theta
+   beyond it (`taper_deg=10`; `None` = paper). Without it the correction reached -240 L* and 16% of pixels hit the guard;
+   with it about -43 L* and about 2%.
+3. **Guard.** Ratio clipped to [0.25, 4], l floored at 1 (fraction hit is reported).
+4. **Smoothing.** The Gaussian low-pass is restricted to the image circle (normalised convolution) so the black border does not leak in.
+5. **Eq. 10 reading.** Per-m (as printed) and coupled (sum inside the norm) give identical numbers here.
+
+### Results (6 shots). Metric: RMS of the azimuth profile of `l2 - l1` over the overlap (theta-averaged, so exposure rather than scene content)
+
+| shot | profile RMS before -> after | signed mean before -> after | guard hit |
+|---|---|---|---|
+| 729 | 3.53 -> 2.12 | -0.83 -> +0.27 | 2.96% |
+| 754 | 6.25 -> 4.02 | -3.80 -> -0.11 | 2.33% |
+| 781 | 9.69 -> 5.05 | -7.03 -> -0.47 | 3.42% |
+| 813 | 5.48 -> 3.81 | -2.32 -> +0.31 | 1.40% |
+| 845 | 3.12 -> 2.63 | +0.54 -> +0.86 | 2.48% |
+| 876 | 4.90 -> 3.39 | -0.84 -> +0.69 | 1.08% |
+
+Mean profile RMS 5.50 -> 3.50. Order sweep (6 shots, overlap fit): order 1 gives 5.50 -> 4.59 with no guard hits
+(dl -7..+0.5); order 2 gives 4.10; order 3 gives 3.50.
+
+### Caveats
+- One scene, 6 shots, modest exposure mismatch. A strong-mismatch pair would test harder.
+- The metric is agreement of smoothed lightness, not blended-output quality.
+- The ratio field has blotches that follow dark objects (division by `l` in Eq. 12; inherent to the formula).
+- Residual 2-5 L* probably comes from the 1-2 deg misalignment (parallax).
+
+---
+
+## 4. Phase 2b: colour transfer (Eq. 13-15), implemented; no measurable benefit on this dataset
+
+File: `photometric/color_transfer.py` (rewritten; the old global-M and RGB-histogram code is gone).
+Test: `test_scripts/test_color_transfer.py`. Also: `calibration/rig.py::overlap_strip`, `utils/color_space.py` (rounding fix).
+
+Pipeline: `I_c` (step 2 output) and `I'` -> shared-sphere strip -> SIFT matches -> pair colours (9x9 patch means at original
+resolution) -> per-colour weighted regression (Eq. 13) -> `f_T(q(R)) = M q(R)` (Eq. 15) -> L*C*h* -> sRGB.
+
+### Per the paper
+- Eq. 14 feature vector with `h^2` (the 9th term; the old repo had an invented `zeta^2 h^2`).
+- Eq. 13 weights `1/||q(R_k) - q(R)||^2`, with `R` the pixel being transformed; `M` depends on the colour of `R`.
+- Eq. 15 `f_T = M q`, `M` is 3x9.
+
+### Adaptations (each is a parameter)
+| Tag | Choice | Why |
+|---|---|---|
+| N | `l, z, h` normalised by 100, 150, 2*pi before building `q` | Eq. 13 distances would be dominated by the large-range channels |
+| T | regress onto `R'_k` (3-D) | Eq. 13 as printed compares `f_T(q)` (3-D) with `q(R')` (9-D) |
+| E | weight `1/(d^2 + eps)` | avoid division by zero |
+| R | ridge toward the identity colour map (`lam * ||M - M0||^2`) | a colour far from every match stays (nearly) unchanged instead of extrapolating |
+| G | `M` solved on a 17x17x25 (l, z, h) grid, trilinear interpolation | `M` depends only on colour, so millions of per-pixel solves are unnecessary |
+| - | pairs with dE76 > 50 dropped; matches gated to 0.8 deg around the median displacement | removes mismatches; the ring has a near-constant offset (Section 2) |
+
+### Checks and results (6 shots, 103-264 matched pairs per shot)
+1. **Synthetic recovery** (pairs generated by a known transform in the model class): dE76 vs truth 8.45 -> 0.95 (exact fit), 0.97 (LUT).
+   Identity pairs give 0.00. The maths is right.
+2. **Held-out pair error, random folds: misleading.** dE76 fell 8.73 -> 6.69, but the best parameters sat at the edge of the
+   sweep (nearest-neighbour behaviour). Neighbouring keypoints on the same object leak across random folds, so this is not a
+   colour-cast measurement.
+3. **Held-out pair error, azimuth-sector folds (60 deg; test pairs come from a different part of the ring), 24 parameter pairs:**
+
+   | method | mean / median dE76 |
+   |---|---|
+   | identity (no transfer) | 8.73 / 7.92 |
+   | Lab mean-shift | 9.01 / 7.59 |
+   | Eq. 13, best (eps = 1, ridge = 0.1: nearly the identity map) | 8.59 / 7.39 |
+   | Eq. 13, weakest regularisation (eps = 1e-5, ridge = 1e-4) | 9.77 / 7.91 |
+
+   The less regularised, the worse. The optimum is close to doing nothing.
+4. **Ring azimuth-profile RMS (parallax-robust), before -> after (exact fit -> LUT):**
+   729: 2.64 -> 2.93; 754: 5.31 -> 5.09; 781: 6.74 -> 7.65; 813: 3.73 -> 4.11; 845: 3.39 -> 3.36; 876: 3.92 -> 6.19.
+   Worse in 4 of 6 shots, slightly better in 2. The LUT matches the exact fit (0.00 dE) at the chosen parameters.
+5. **Visual** (shot 729): no rainbow or chroma inversion; the result looks the same as `I_c`.
+
+### Conclusion and caveats
+- Implemented as the paper states it, and verified on synthetic data. On this dataset it **does not improve** colour agreement
+  in held-out regions, and the settings that look best are close to identity.
+- Most likely reason: both lenses are one camera with similar white balance, so after intensity compensation there is little
+  colour cast to fix. The remaining pair dE (about 8.7) looks like keypoint-patch noise (1-2 deg misalignment, edges), not cast.
+- So this data cannot show that the method helps. A pair with a real colour mismatch (different light on each side, or lenses
+  with different white balance) is needed for that test.
+- Code defaults are `eps = 1, ridge = 0.1` (the best held-out setting here, nearly identity). With a real colour cast, re-run the sweep in `test_color_transfer.py`.
+- Hue is used as a linear 0-2*pi variable (as in Eq. 14), so it breaks at the red wrap-around, and hue is unstable for near-grey pixels.
+
+---
+
+## 5. Not done
+
+- Phase 3: equirectangular warp, mesh deformation (Eq. 16-21), seam carving + multiband blending (Eq. 26).
+- Phase 4: temporal consistency for video (Eq. 22-25).
+- `concentric_calibration.py` and `checkerboard.py` are unused (old model).
+- Real-camera `calib.json` (same schema) to replace the dev stand-in.
+- A test pair with a real colour cast, for Eq. 13-15.

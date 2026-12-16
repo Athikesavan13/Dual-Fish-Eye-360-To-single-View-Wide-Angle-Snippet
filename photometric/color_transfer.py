@@ -1,341 +1,177 @@
-# ═══════════════════════════════════════════════════════════════════════════
-# photometric/color_transfer.py
-#
-# Local color transfer in overlap region  (Paper Eq. 13–15)
-#
-# PIPELINE:
-#   108 matched pixel pairs (R̂_k, R̂'_k) from feature_matching
-#       ↓
-#   Convert each to L*C*h* (l, ζ, h)
-#       ↓
-#   Build 9D feature vector q(R) for each  (Eq. 14)
-#       ↓
-#   Solve weighted least squares for 3×9 matrix M  (Eq. 13)
-#       ↓
-#   Apply M to all overlap pixels of cam1  (Eq. 15)
-#       ↓
-#   Return color-corrected cam1
-# ═══════════════════════════════════════════════════════════════════════════
+"""
+Colour transfer  (paper Sec. III-B, Eq. 13-15), applied to the intensity-corrected target I_c.
 
+  Eq. 14: q([l, z, h]) = [l, z, h, z*h, z^2, h^2, sqrt(z*h), cbrt(z^2*h), cbrt(z*h^2)]        (9-D)
+  Eq. 13: for a pixel R of I_c:  min_{f_T} sum_k  1/||q(R_k) - q(R)||^2 * ||f_T(q(R_k)) - R'_k||^2
+  Eq. 15: f_T(q(R)) = M q(R),  M is 3x9, solved by weighted least squares (so M depends on the colour of R)
+
+Paper-silent choices (all ADAPTATION, each a parameter):
+  [N]  l, z, h are normalised by 100, 150, 2*pi before building q (distances in Eq. 13 would otherwise be
+       dominated by the large-range channels).
+  [T]  Eq. 13 as printed compares f_T(q(R_k)) (3-D) with q(R'_k) (9-D); we regress onto R'_k = (l, z, h) (3-D).
+  [E]  weights use 1/(||dq||^2 + eps); defaults eps=1, ridge=0.1 were the best held-out setting (see PROGRESS.md).
+  [R]  ridge towards the identity colour map M0 (out = in): lam * ||M - M0||^2, so a colour far from every
+       match is left (nearly) unchanged instead of extrapolating.
+  [G]  M depends only on the colour of R, so it is solved on a 3-D colour grid and trilinearly interpolated.
+"""
 import numpy as np
 import cv2
-import sys
-sys.path.insert(0, '.')
 
-from utils.color_space import srgb_to_lch, lch_to_srgb
+from utils.color_space import srgb_to_lch, lch_to_srgb, lch_to_lab
+
+SCALE = np.array([100.0, 150.0, 2 * np.pi])
+M0 = np.zeros((3, 9)); M0[0, 0] = M0[1, 1] = M0[2, 2] = 1.0       # identity colour map in q-space
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# SECTION 1 — 9D feature vector q(R)   (Eq. 14)
-#
-# Input pixel R has L*C*h* values (l, ζ, h)
-# Output: 9D vector capturing linear + nonlinear color terms
-#
-# q = [l,  ζ,  h,  ζh,  ζ²,  √(ζh),  ∛(ζ²h),  ∛(ζh²)]ᵀ
-#      1   2   3    4    5     6         7          8
-# Wait — that's 8 terms. Paper says 3×9 matrix.
-# Reading Eq. 14 carefully: 9 terms total including constant
-#
-# q([l,ζ,h]ᵀ) = (l, ζ, h, ζh, ζ², √(ζh), ∛(ζ²h), ∛(ζh²), ζ²h²)ᵀ
-#
-# We follow the paper's dimension: 9 input features → 3 output channels
-# M is 3×9 so q must be 9D.
-# ───────────────────────────────────────────────────────────────────────────
+def normalise(lch):
+    return np.asarray(lch, dtype=np.float64) / SCALE
 
-def build_feature_vector(lch_pixels):
+
+def denormalise(n):
+    return np.asarray(n, dtype=np.float64) * SCALE
+
+
+def feature_map(n):
+    """Eq. 14 on normalised (N,3) [l, z, h] -> (N,9)."""
+    l, z, h = n[:, 0], np.clip(n[:, 1], 0, None), np.clip(n[:, 2], 0, None)
+    return np.stack([l, z, h, z * h, z ** 2, h ** 2,
+                     np.sqrt(z * h), np.cbrt(z ** 2 * h), np.cbrt(z * h ** 2)], axis=1)
+
+
+def solve_M(q_query, Q_src, Y_tgt, eps=1.0, ridge=0.1):
     """
-    Build 9D feature vector q(R) for each pixel.  (Eq. 14)
-
-    Args:
-        lch_pixels : (N, 3) float64  — L*, C* (ζ), h* columns
-
-    Returns:
-        Q : (N, 9) float64 — feature matrix
+    Eq. 13 for G query features q_query (G,9): returns M (G,3,9).
+    Q_src (N,9): q(R_k) of the target-image matches; Y_tgt (N,3): normalised (l,z,h) of the reference matches.
     """
-    l = lch_pixels[:, 0]    # lightness   L*  (0-100)
-    z = lch_pixels[:, 1]    # chroma      C*  (ζ)
-    h = lch_pixels[:, 2]    # hue angle   h*  (0-2π)
-
-    # Clamp negatives before roots — chroma is always >= 0
-    # but numerical errors can give tiny negatives
-    z  = np.clip(z, 0, None)
-    zh = np.clip(z * h, 0, None)
-    z2 = z ** 2
-    z2h = np.clip(z2 * h, 0, None)
-    zh2 = np.clip(z * h**2, 0, None)
-
-    Q = np.stack([
-        l,                      # 1: l
-        z,                      # 2: ζ
-        h,                      # 3: h
-        z * h,                  # 4: ζh
-        z2,                     # 5: ζ²
-        np.sqrt(zh),            # 6: √(ζh)
-        np.cbrt(z2h),           # 7: ∛(ζ²h)
-        np.cbrt(zh2),           # 8: ∛(ζh²)
-        z2 * h**2               # 9: ζ²h²  (fills 9th dimension)
-    ], axis=1)                  # (N, 9)
-
-    return Q
+    d2 = ((Q_src[None, :, :] - q_query[:, None, :]) ** 2).sum(-1)          # (G,N)
+    w = 1.0 / (d2 + eps)
+    w /= w.sum(1, keepdims=True)
+    A = np.einsum("gn,ni,nj->gij", w, Q_src, Q_src) + ridge * np.eye(9)[None]
+    B = np.einsum("gn,ni,nc->gic", w, Q_src, Y_tgt) + ridge * M0.T[None]
+    return np.linalg.solve(A, B).transpose(0, 2, 1)                         # (G,3,9)
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# SECTION 2 — Solve for 3×9 transfer matrix M   (Eq. 13)
-#
-# Weighted least squares:
-#   min_M  Σ_k  w_k · ||M·q(R̂_k) - q(R̂'_k)||²
-#
-# where weight w_k = 1 / (|q(R̂_k) - q(R̂'_k)|² + ε)
-#   → pairs that are ALREADY similar get LOWER weight
-#     (they don't need much correction)
-#   → pairs with LARGE color difference get HIGHER weight
-#     (they need more correction)
-#
-# Solution: for each output channel c (l, ζ, h):
-#   M[c, :] = (QᵀWQ)⁻¹ Qᵀ W y_c
-#   where y_c = target values in channel c
-#         W   = diagonal weight matrix
-# ───────────────────────────────────────────────────────────────────────────
+def transform_exact(lch, src_lch, tgt_lch, eps=1.0, ridge=0.1, chunk=2000):
+    """f_T for each colour in lch (N,3), solving Eq. 13 exactly per colour. Returns (N,3) L*C*h*."""
+    Qs, Yt = feature_map(normalise(src_lch)), normalise(tgt_lch)
+    out = np.empty((len(lch), 3))
+    for i in range(0, len(lch), chunk):
+        q = feature_map(normalise(lch[i:i + chunk]))
+        M = solve_M(q, Qs, Yt, eps, ridge)
+        out[i:i + chunk] = np.einsum("gij,gj->gi", M, q)
+    return _clamp(denormalise(out))
 
-def solve_transfer_matrix(pts1_lch, pts2_lch, eps=1e-6):
+
+def _clamp(lch):
+    lch = lch.copy()
+    lch[:, 0] = np.clip(lch[:, 0], 0, 100)
+    lch[:, 1] = np.clip(lch[:, 1], 0, 200)
+    lch[:, 2] = np.mod(lch[:, 2], 2 * np.pi)
+    return lch
+
+
+class ColorLUT:
+    """[G] M on a regular (l, z, h) grid of the normalised colour cube; transform() interpolates trilinearly."""
+
+    def __init__(self, src_lch, tgt_lch, grid=(17, 17, 25), eps=1.0, ridge=0.1):
+        self.grid = grid
+        ax = [np.linspace(0, 1, n) for n in grid]
+        # z only reaches ~0.9 (chroma 135/150) in practice; keep the full cube, it is cheap
+        G = np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 3)
+        Qs, Yt = feature_map(normalise(src_lch)), normalise(tgt_lch)
+        self.M = solve_M(feature_map(G), Qs, Yt, eps, ridge).reshape(grid + (3, 9))
+
+    def transform(self, lch, chunk=500000):
+        out = np.empty((len(lch), 3))
+        g = np.array(self.grid) - 1
+        for s in range(0, len(lch), chunk):
+            n = np.clip(normalise(lch[s:s + chunk]), 0, 1)
+            q = feature_map(n)
+            f = n * g
+            i0 = np.minimum(np.floor(f).astype(int), g - 1)
+            t = f - i0
+            acc = np.zeros((len(n), 3))
+            for dx in (0, 1):
+                for dy in (0, 1):
+                    for dz in (0, 1):
+                        wgt = (t[:, 0] if dx else 1 - t[:, 0]) * (t[:, 1] if dy else 1 - t[:, 1]) * (t[:, 2] if dz else 1 - t[:, 2])
+                        M = self.M[i0[:, 0] + dx, i0[:, 1] + dy, i0[:, 2] + dz]
+                        acc += wgt[:, None] * np.einsum("nij,nj->ni", M, q)
+            out[s:s + chunk] = acc
+        return _clamp(denormalise(out))
+
+
+def bgr_to_lch(bgr_pixels):
+    """(N,3) uint8 BGR -> (N,3) L*C*h*."""
+    return srgb_to_lch(np.ascontiguousarray(bgr_pixels, dtype=np.uint8)[None])[0]
+
+
+def lch_to_bgr(lch):
+    return lch_to_srgb(lch[None])[0]
+
+
+def apply_to_image(img_bgr, transform, rows=256):
+    """Apply a colour transform (lch (N,3) -> lch (N,3)) to a whole image, row-chunked."""
+    out = np.empty_like(img_bgr)
+    for r in range(0, img_bgr.shape[0], rows):
+        blk = img_bgr[r:r + rows]
+        h, w = blk.shape[:2]
+        lch = srgb_to_lch(blk).reshape(-1, 3)
+        out[r:r + rows] = lch_to_srgb(transform(lch).reshape(h, w, 3))
+    return out
+
+
+# ──────────────────────────── correspondences in the overlap ────────────────────────────
+def find_color_matches(img1_bgr, img2_bgr, rig, step_deg=0.05, gate_deg=0.8, patch=9, max_de=50.0):
     """
-    Solve for 3×9 color transfer matrix M.  (Eq. 13)
-    With input normalization and outlier filtering.
+    Matched pixel pairs (R_k in I_c, R'_k in I') in the overlap, found on the shared-sphere strip
+    (calibration/rig.py), so the two lenses are compared in the same geometry.
+    SIFT, mutual nearest neighbour + ratio test; matches are gated on displacement relative to the median
+    displacement (the ring has a near-constant parallax/extrapolation offset, see PROGRESS.md);
+    colours are 'patch'x'patch' means at the ORIGINAL-resolution pixels; pairs with deltaE76 > max_de are dropped.
+    Returns dict(src_lch (N,3), tgt_lch (N,3), phi_deg (N,), n_raw, n_gated, n_kept).
     """
-    # ── Filter outlier pairs ──────────────────────────────────────────
-    # Keep only pairs where L* difference is small (< 30)
-    # Large L* difference = different scene content, not color cast
-    l_diff = np.abs(pts1_lch[:, 0] - pts2_lch[:, 0])
-    keep   = l_diff < 30.0
-    print(f"    Pairs after L* filter (<30 diff): {keep.sum()} / {len(keep)}")
-
-    if keep.sum() < 9:
-        print("    Warning: too few pairs after filtering, using all")
-        keep = np.ones(len(pts1_lch), dtype=bool)
-
-    pts1_f = pts1_lch[keep]
-    pts2_f = pts2_lch[keep]
-
-    # ── Normalize L* and C* to 0-1 range before solving ──────────────
-    l_scale = 100.0
-    c_scale = 150.0
-    h_scale = 2 * np.pi
-
-    def normalize(lch):
-        n = lch.copy()
-        n[:, 0] /= l_scale
-        n[:, 1] /= c_scale
-        n[:, 2] /= h_scale
-        return n
-
-    def denormalize(lch):
-        d = lch.copy()
-        d[:, 0] *= l_scale
-        d[:, 1] *= c_scale
-        d[:, 2] *= h_scale
-        return d
-
-    pts1_n = normalize(pts1_f)
-    pts2_n = normalize(pts2_f)
-
-    N = len(pts1_n)
-
-    Q1 = build_feature_vector(pts1_n)   # (N, 9)
-    Q2 = build_feature_vector(pts2_n)   # (N, 9)
-
-    # Weights
-    diff    = Q1 - Q2
-    dist_sq = np.sum(diff**2, axis=1)
-    w       = 1.0 / (dist_sq + eps)
-    w       = w / (w.sum() + eps)
-    W_sqrt  = np.sqrt(w)[:, np.newaxis]
-
-    Q1_w = W_sqrt * Q1
-
-    M_norm = np.zeros((3, 9), dtype=np.float64)
-    for c in range(3):
-        y_c   = pts2_n[:, c]
-        y_c_w = W_sqrt[:, 0] * y_c
-        M_norm[c, :], _, _, _ = np.linalg.lstsq(Q1_w, y_c_w, rcond=None)
-
-    # Clamp M to prevent wild extrapolation
-    M_norm = np.clip(M_norm, -5.0, 5.0)
-
-    return M_norm, normalize, denormalize
+    S = rig.overlap_strip(step_deg)
+    g1 = cv2.cvtColor(cv2.remap(img1_bgr, S["px1"][..., 0], S["px1"][..., 1], cv2.INTER_LINEAR), cv2.COLOR_BGR2GRAY)
+    g2 = cv2.cvtColor(cv2.remap(img2_bgr, S["px2"][..., 0], S["px2"][..., 1], cv2.INTER_LINEAR), cv2.COLOR_BGR2GRAY)
+    mask = cv2.erode(S["valid"].astype(np.uint8), np.ones((15, 15))) * 255
+    sift = cv2.SIFT_create(nfeatures=4000)
+    k1, d1 = sift.detectAndCompute(g1, mask)
+    k2, d2 = sift.detectAndCompute(g2, mask)
+    empty = dict(src_lch=np.zeros((0, 3)), tgt_lch=np.zeros((0, 3)), phi_deg=np.zeros(0), n_raw=0, n_gated=0, n_kept=0)
+    if d1 is None or d2 is None or len(k1) < 10 or len(k2) < 10:
+        return empty
+    bf = cv2.BFMatcher(cv2.NORM_L2)
+    back = {m[0].queryIdx: m[0].trainIdx for m in bf.knnMatch(d2, d1, k=1)}
+    pts = []
+    for pair in bf.knnMatch(d1, d2, k=2):
+        if len(pair) < 2 or pair[0].distance > 0.75 * pair[1].distance:
+            continue
+        a, b = pair[0].queryIdx, pair[0].trainIdx
+        if back.get(b) == a:
+            pts.append((k1[a].pt, k2[b].pt))
+    if not pts:
+        return empty
+    P1 = np.array([p[0] for p in pts]); P2 = np.array([p[1] for p in pts])
+    disp = (P2 - P1) * step_deg
+    disp[:, 0] = (disp[:, 0] + 180) % 360 - 180
+    med = np.median(disp, 0)
+    keep = np.hypot(*(disp - med).T) < gate_deg
+    n_raw, n_gated = len(pts), int(keep.sum())
+    P1, P2 = P1[keep], P2[keep]
+    # original-resolution pixel positions of the matched points
+    def orig(P, px):
+        x = np.clip(np.round(P[:, 0]).astype(int), 0, px.shape[1] - 1)
+        y = np.clip(np.round(P[:, 1]).astype(int), 0, px.shape[0] - 1)
+        return np.round(px[y, x]).astype(int)
+    o1, o2 = orig(P1, S["px1"]), orig(P2, S["px2"])
+    b1 = cv2.blur(img1_bgr, (patch, patch)); b2 = cv2.blur(img2_bgr, (patch, patch))
+    c1 = b1[o1[:, 1], o1[:, 0]]; c2 = b2[o2[:, 1], o2[:, 0]]
+    src, tgt = bgr_to_lch(c1), bgr_to_lch(c2)
+    de = np.linalg.norm(lch_to_lab(src) - lch_to_lab(tgt), axis=1)
+    ok = de <= max_de
+    return dict(src_lch=src[ok], tgt_lch=tgt[ok], phi_deg=(P1[:, 0] * step_deg)[ok], n_raw=n_raw, n_gated=n_gated, n_kept=int(ok.sum()))
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# SECTION 3 — Apply transfer matrix to image   (Eq. 15)
-#
-#   f_T(q(R)) = M · q(R)
-#
-# Applied ONLY to overlap region pixels.
-# Output is new L*C*h* values → convert back to BGR.
-# ───────────────────────────────────────────────────────────────────────────
-
-
-
-def apply_color_transfer(img_bgr, M, mask, pts1,
-                         normalize_fn, denormalize_fn,
-                         lch_image=None):
-    H, W = img_bgr.shape[:2]
-
-    if lch_image is None:
-        lch = srgb_to_lch(img_bgr).astype(np.float64)
-    else:
-        lch = lch_image.astype(np.float64)
-
-    apply_mask = np.zeros((H, W), dtype=np.uint8)
-    if len(pts1) > 0:
-        for pt in pts1.astype(int):
-            u, v = np.clip(pt[0], 0, W-1), np.clip(pt[1], 0, H-1)
-            cv2.circle(apply_mask, (u, v), 80, 255, -1)
-        apply_mask = cv2.bitwise_and(apply_mask, mask)
-
-    apply_mask_f = cv2.GaussianBlur(
-        apply_mask.astype(np.float32), (61, 61), 0
-    ) / 255.0
-
-    ys, xs = np.where(apply_mask > 0)
-    if len(ys) == 0:
-        return img_bgr.copy()
-
-    lch_overlap  = lch[ys, xs]
-    lch_norm     = normalize_fn(lch_overlap)
-    Q            = build_feature_vector(lch_norm)
-    lch_new_norm = Q @ M.T
-
-    # Denormalize
-    lch_new = denormalize_fn(lch_new_norm)
-
-    # Clamp
-    lch_new[:, 0] = np.clip(lch_new[:, 0], 0.0,  100.0)
-    lch_new[:, 1] = np.clip(lch_new[:, 1], 0.0,  150.0)
-    lch_new[:, 2] = lch_new[:, 2] % (2 * np.pi)
-
-    lch_result         = lch.copy()
-    lch_result[ys, xs] = lch_new
-
-    bgr_transferred = lch_to_srgb(lch_result)
-
-    weight  = apply_mask_f[:, :, np.newaxis]
-    blended = weight * bgr_transferred.astype(np.float64) \
-            + (1.0 - weight) * img_bgr.astype(np.float64)
-    return np.clip(blended, 0, 255).astype(np.uint8)
-
-
-def color_transfer(img1_bgr, img2_bgr, pts1, pts2, mask1):
-    print(f"  Matched pairs: {len(pts1)}")
-    if len(pts1) < 9:
-        print("  Too few matches, skipping")
-        return img1_bgr.copy(), np.zeros((3, 9))
-
-    lch1 = srgb_to_lch(img1_bgr).astype(np.float64)
-    lch2 = srgb_to_lch(img2_bgr).astype(np.float64)
-
-    pts1i = np.clip(pts1.astype(int), 0,
-                    np.array([img1_bgr.shape[1]-1,
-                               img1_bgr.shape[0]-1]))
-    pts2i = np.clip(pts2.astype(int), 0,
-                    np.array([img2_bgr.shape[1]-1,
-                               img2_bgr.shape[0]-1]))
-
-    pts1_lch = lch1[pts1i[:, 1], pts1i[:, 0]]
-    pts2_lch = lch2[pts2i[:, 1], pts2i[:, 0]]
-
-    print(f"  cam1 L*: {pts1_lch[:,0].min():.1f}–{pts1_lch[:,0].max():.1f}")
-    print(f"  cam2 L*: {pts2_lch[:,0].min():.1f}–{pts2_lch[:,0].max():.1f}")
-
-    M, norm_fn, denorm_fn = solve_transfer_matrix(pts1_lch, pts2_lch)
-    print(f"  M[0,:3]={np.round(M[0,:3],3)}  "
-        f"M[1,:3]={np.round(M[1,:3],3)}  "
-      f"M[2,:3]={np.round(M[2,:3],3)}")
-
-    I_color = apply_color_transfer(
-        img1_bgr, M, mask1, pts1, norm_fn, denorm_fn, lch1
-    )
-    return I_color, M
-
-
-def color_transfer_histogram(img1_bgr, img2_bgr,
-                              center1, coeffs1,
-                              center2, coeffs2,
-                              mask1):
-    """
-    Color transfer using histogram matching at geometric correspondences.
-    More robust than matrix M when cam1/cam2 see opposite directions.
-
-    For each pixel in cam1 overlap ring:
-      1. Find corresponding cam2 pixel via (theta, phi+pi)
-      2. Collect (cam1_color, cam2_color) pairs
-      3. Build per-channel lookup table (histogram matching)
-      4. Apply LUT only in overlap ring with feathering
-    """
-    from calibration.fisheye_model import project_point
-    from photometric.spherical_harmonics import pixels_to_sphere
-
-    H, W = img1_bgr.shape[:2]
-
-    # Sample overlap pixels
-    ys, xs = np.where(mask1 > 0)
-    step   = 5   # sample every 5th pixel for speed
-    ys, xs = ys[::step], xs[::step]
-    pixels1 = np.stack([xs, ys], axis=1).astype(np.float64)
-
-    # Get sphere angles for cam1 overlap pixels
-    theta1, phi1 = pixels_to_sphere(pixels1, center1, coeffs1)
-
-    # Find corresponding cam2 pixels
-    phi2_corr = phi1 + np.pi
-    cam1_colors = []
-    cam2_colors = []
-
-    for i, (t, p2) in enumerate(zip(theta1, phi2_corr)):
-        pt3d = np.array([np.sin(t)*np.cos(p2),
-                         np.sin(t)*np.sin(p2),
-                         np.cos(t)])
-        px2  = project_point(pt3d, center2, coeffs2)
-        u2, v2 = int(round(px2[0])), int(round(px2[1]))
-        if 0 <= u2 < W and 0 <= v2 < H:
-            cam1_colors.append(img1_bgr[ys[i], xs[i]])
-            cam2_colors.append(img2_bgr[v2, u2])
-
-    if len(cam1_colors) < 100:
-        print("  Too few correspondences for histogram matching")
-        return img1_bgr.copy()
-
-    cam1_colors = np.array(cam1_colors, dtype=np.float32)
-    cam2_colors = np.array(cam2_colors, dtype=np.float32)
-    print(f"  Histogram pairs: {len(cam1_colors)}")
-
-    # Per-channel mean+std matching (simple but effective)
-    result = img1_bgr.astype(np.float64).copy()
-    ys_all, xs_all = np.where(mask1 > 0)
-
-    for c in range(3):
-        src_mean, src_std = cam1_colors[:,c].mean(), cam1_colors[:,c].std()+1e-6
-        tgt_mean, tgt_std = cam2_colors[:,c].mean(), cam2_colors[:,c].std()+1e-6
-
-        # Scale factor: how much to shift/scale this channel
-        scale  = tgt_std / src_std
-        shift  = tgt_mean - scale * src_mean
-
-        # Clamp scale to prevent overcorrection
-        scale  = np.clip(scale, 0.5, 2.0)
-        shift  = np.clip(shift, -30, 30)
-
-        print(f"  Channel {c}: scale={scale:.3f}  shift={shift:.3f}")
-
-        # Apply only to overlap pixels
-        vals = result[ys_all, xs_all, c]
-        result[ys_all, xs_all, c] = vals * scale + shift
-
-    result = np.clip(result, 0, 255).astype(np.uint8)
-
-    # Feather boundary
-    mask_f = cv2.GaussianBlur(
-        mask1.astype(np.float32), (101,101), 0
-    )[:,:,np.newaxis] / 255.0
-
-    blended = mask_f * result + (1-mask_f) * img1_bgr
-    return np.clip(blended, 0, 255).astype(np.uint8)
+def delta_e76(lch_a, lch_b):
+    return np.linalg.norm(lch_to_lab(np.asarray(lch_a)) - lch_to_lab(np.asarray(lch_b)), axis=1)

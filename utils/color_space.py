@@ -63,7 +63,7 @@ def linear_to_srgb(img_linear):
     srgb = np.where(img <= 0.0031308,
                     img * 12.92,
                     1.055 * (img ** (1.0 / 2.4)) - 0.055)
-    return (np.clip(srgb, 0, 1) * 255).astype(np.uint8)
+    return np.rint(np.clip(srgb, 0, 1) * 255).astype(np.uint8)   # round, don't truncate
 
 
 # ── Linear RGB → XYZ (D65 illuminant) ────────────────────────────────────

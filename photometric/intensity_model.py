@@ -1,320 +1,178 @@
-# ═══════════════════════════════════════════════════════════════════════════
-# photometric/intensity_model.py
-#
-# Intensity compensation using Spherical Harmonics (Paper Eq. 9–12)
-#
-# PIPELINE:
-#   img1, img2 (cam1, cam2 BGR uint8)
-#       ↓
-#   Convert to L*C*h* (utils/color_space.py)
-#       ↓
-#   Low-pass filter lightness channel → l̃, l̃'  (Eq. 9)
-#       ↓
-#   Sample overlap pixels → get (θ,Φ) for each
-#       ↓
-#   Fit SH coefficients b_m, b'_m for both images  (Eq. 9)
-#       ↓
-#   Solve for gains g_m in overlap  (Eq. 10)
-#       ↓
-#   Compute Δl̃ correction field    (Eq. 11)
-#       ↓
-#   Apply correction to all channels (Eq. 12)
-#       ↓
-#   Return corrected img1 (I_c)
-# ═══════════════════════════════════════════════════════════════════════════
+"""
+Intensity compensation  (paper Sec. III-B, Eq. 9-12), on the shared sphere of calibration/rig.py.
 
+  Eq. 9 : lightness of each image, low-passed (l_bar), is expanded in SH basis functions on ONE unit
+          sphere: lens-1 centre = north pole, lens-2 centre = south pole.
+  Eq. 10: per-basis gain g_m = argmin sum_{Omega} |((1+g_m) b_m - b'_m) Y_m|^2 + |g_m|^2
+          (independent per m, closed form below), Omega = overlap region.
+  Eq. 11: delta_l = sum_m g_m b_m Y_m(theta, phi)
+  Eq. 12: I_c = |(l_bar + delta_l) / l_bar| * I          (every channel, WHOLE target image)
 
+Implementation choices (paper silent):  [C1] lightness is smoothed with a Gaussian restricted to the image circle
+(normalised convolution, so the black border does not leak in);  [C2] b and b' are least-squares fits on the overlap Omega (see fit_region);  [C3] the correction field is computed on a
+downsampled grid (it is smooth, order-3 SH) and upsampled;  [C4] guard: ratio clipped to [0.25, 4] and l_bar
+floored at 1 L* unit (fraction hit is reported).  Nothing else is clamped.
+"""
 import numpy as np
 import cv2
-import sys
-sys.path.insert(0, '.')
+from scipy.ndimage import map_coordinates
 
-from utils.color_space import srgb_to_lch, lch_to_srgb
-from photometric.spherical_harmonics import (
-    compute_sh_basis, expand_intensity, pixels_to_sphere
-)
+from utils.color_space import srgb_to_lch
+from photometric.spherical_harmonics import compute_sh_basis
 
 
-
-# ───────────────────────────────────────────────────────────────────────────
-# STEP 1 — Low-pass filter lightness channel
-#
-# Paper: "apply a low-pass filter to the lightness channel for
-# noise reduction and denote the resulting lightness of I and I'
-# by l̃ and l̃', respectively"
-#
-# We use a Gaussian blur as the low-pass filter.
-# Kernel size chosen to smooth out texture while preserving
-# global illumination gradient.
-# ───────────────────────────────────────────────────────────────────────────
+def _grid_coords(shape_small, scale):
+    """Full-resolution pixel coordinates (u, v) of every pixel of a cv2.INTER_AREA-downsampled image."""
+    h, w = shape_small
+    u = (np.arange(w) + 0.5) / scale - 0.5
+    v = (np.arange(h) + 0.5) / scale - 0.5
+    return np.meshgrid(u, v)
 
 
-def lowpass_lightness(lch_image, kernel_size=101):
+def smooth_lightness(img_bgr, center, circle_r, scale=0.25, sigma_full=15.0):
     """
-    Extract and low-pass filter the L* (lightness) channel.
-
-    Args:
-        lch_image   : (H,W,3) float64  L*C*h* image
-        kernel_size : Gaussian blur kernel size (must be odd)
-
-    Returns:
-        l_smooth : (H,W) float64 — smoothed lightness l̃
-        l_raw    : (H,W) float64 — original lightness l
+    [C1] Low-passed L* on a downsampled grid, restricted to the image circle.
+    Returns l_bar (h,w), valid mask (h,w) bool, and the full-res (u,v) coordinate grids.
     """
-    l_raw    = lch_image[:, :, 0].copy()          # L* channel (0-100)
-    l_smooth = cv2.GaussianBlur(
-        l_raw.astype(np.float32),
-        (kernel_size, kernel_size), 0
-    ).astype(np.float64)
-    return l_smooth, l_raw
+    small = cv2.resize(img_bgr, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    L = srgb_to_lch(small)[..., 0]
+    U, V = _grid_coords(L.shape, scale)
+    valid = np.hypot(U - center[0], V - center[1]) < (circle_r - 6)
+    m = valid.astype(np.float64)
+    s = sigma_full * scale
+    num = cv2.GaussianBlur(L * m, (0, 0), s)
+    den = cv2.GaussianBlur(m, (0, 0), s)
+    return num / np.maximum(den, 1e-6), valid, U, V
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# STEP 2 — Sample overlap pixels and convert to sphere angles
-#
-# We sample pixels inside the overlap mask, convert each pixel
-# to sphere angles (θ,Φ) using the calibrated fisheye model.
-# ───────────────────────────────────────────────────────────────────────────
+def _sphere_coords_lens1(rig, U, V, valid):
+    px = np.stack([U[valid], V[valid]], 1)
+    d = rig.px1_to_sphere(px)
+    return d
 
 
-def sample_overlap_pixels(lightness, mask, center, coeffs,
-                           sample_step=10):
+def _sphere_coords_lens2(rig, U, V, valid):
+    px = np.stack([U[valid], V[valid]], 1)
+    return rig.px2_to_sphere(px)
+
+
+def _theta_phi(d):
+    return np.arccos(np.clip(d[:, 2], -1, 1)), np.mod(np.arctan2(d[:, 1], d[:, 0]), 2 * np.pi)
+
+
+def fit_sh(l_vals, d, order=3, max_pts=150000, seed=0):
+    """Eq. 9: least-squares SH coefficients of lightness samples l_vals at unit directions d."""
+    if len(l_vals) > max_pts:
+        idx = np.random.default_rng(seed).choice(len(l_vals), max_pts, replace=False)
+        l_vals, d = l_vals[idx], d[idx]
+    th, ph = _theta_phi(d)
+    B = compute_sh_basis(th, ph, order)
+    b = np.linalg.lstsq(B, l_vals, rcond=None)[0]
+    return b
+
+
+def solve_gains(b, b_ref, B_omega, reg=1.0):
     """
-    Sample pixels in overlap region and get their sphere angles.
-
-    Args:
-        lightness   : (H,W) float64 — smoothed L* channel
-        mask        : (H,W) uint8   — overlap mask (255=overlap)
-        center      : (2,) optical center (u0,v0)
-        coeffs      : (6,) quintic coefficients
-        sample_step : sample every N-th overlap pixel (for speed)
-
-    Returns:
-        l_vals : (N,) float64 — lightness values at sampled pixels
-        theta  : (N,) float64 — polar angles
-        phi    : (N,) float64 — azimuth angles
-        pixels : (N,2) float64 — pixel coordinates
+    Eq. 10, closed form per basis function m:
+      minimise  S_m ((1+g) b_m - b'_m)^2 + reg*g^2,   S_m = sum_{Omega} Y_m^2
+      =>  g_m = S_m b_m (b'_m - b_m) / (S_m b_m^2 + reg)
     """
-    # Get all overlap pixel coordinates
-    ys, xs = np.where(mask > 0)
-
-    # Subsample for speed
-    idx = np.arange(0, len(xs), sample_step)
-    xs, ys = xs[idx], ys[idx]
-
-    pixels = np.stack([xs, ys], axis=1).astype(np.float64)  # (N,2) as (u,v)
-
-    # Lightness values at sampled pixels
-    l_vals = lightness[ys, xs]   # (N,)
-
-    # Convert pixels → sphere angles using calibrated model
-    theta, phi = pixels_to_sphere(pixels, center, coeffs)
-
-    return l_vals, theta, phi, pixels
+    S = (B_omega ** 2).sum(0)
+    return S * b * (b_ref - b) / (S * b ** 2 + reg)
 
 
-
-# ───────────────────────────────────────────────────────────────────────────
-# STEP 3 — Fit SH coefficients and solve for gains g_m  (Eq. 10)
-#
-# Given b_m (cam1) and b'_m (cam2) and basis B at overlap points:
-#
-# Loss (Eq. 10):
-#   L = Σ_m Σ_{Ω} |(1+g_m)b_m - b'_m|² Y_m² + |g_m|²
-#
-# Each g_m is independent → solve per basis function:
-#   ∂L/∂g_m = 0
-#   2 Σ_Ω Y_m² b_m [(1+g_m)b_m - b'_m] + 2g_m = 0
-#   g_m [Σ_Ω Y_m² b_m² + 1] = Σ_Ω Y_m² b_m (b'_m - b_m)
-#
-#   → g_m = Σ_Ω Y_m²(θ,Φ) · b_m · (b'_m - b_m)
-#            ─────────────────────────────────────
-#            Σ_Ω Y_m²(θ,Φ) · b_m² + 1
-# ───────────────────────────────────────────────────────────────────────────
-
-def fit_gains(b, b_prime, B_overlap):
+def solve_gains_coupled(b, b_ref, B_omega, reg=1.0):
     """
-    Solve for gains g_m per SH basis function.  (Eq. 10)
-
-    Args:
-        b         : (n²,) SH coefficients of cam1 lightness
-        b_prime   : (n²,) SH coefficients of cam2 lightness
-        B_overlap : (N, n²) SH basis evaluated at overlap points
-
-    Returns:
-        g : (n²,) gain values, one per basis function
+    Eq. 10 with the sum over m INSIDE the norm (the printed equation is ambiguous; this reading is a coupled
+    linear least-squares, consistent with the paper's "sparse linear solver"):
+      min_g  sum_{Omega} ( sum_m ((1+g_m) b_m - b'_m) Y_m )^2 + reg*|g|^2
+    With x_m = g_m b_m this is  min_x |B x - t|^2 + reg * sum_m x_m^2 / b_m^2,  t = B (b' - b).
     """
-    n_basis = len(b)
-    g       = np.zeros(n_basis, dtype=np.float64)
-
-    for m in range(n_basis):
-        # Y_m values at all overlap pixels: B_overlap[:, m]  shape (N,)
-        Ym_sq = B_overlap[:, m] ** 2    # Y_m(θ,Φ)² at overlap points
-
-        # Numerator:   Σ_Ω Y_m² · b_m · (b'_m - b_m)
-        numerator   = np.sum(Ym_sq) * b[m] * (b_prime[m] - b[m])
-
-        # Denominator: Σ_Ω Y_m² · b_m² + 1  (the +1 is regularization)
-        denominator = np.sum(Ym_sq) * b[m]**2 + 1.0
-
-        g[m] = numerator / denominator
-
-    return g
+    t = B_omega @ (b_ref - b)
+    A = B_omega.T @ B_omega + reg * np.diag(1.0 / np.maximum(b ** 2, 1e-9))
+    x = np.linalg.solve(A, B_omega.T @ t)
+    return x / np.where(np.abs(b) < 1e-9, 1e-9, b)
 
 
-
-# ───────────────────────────────────────────────────────────────────────────
-# STEP 4 — Compute intensity adjustment field Δl̃  (Eq. 11)
-#
-#   Δl̃(θ,Φ) = Σ_m g_m · b_m · Y_m(θ,Φ)
-#
-# Applied at EVERY pixel of the full image (not just overlap).
-# This smoothly propagates the overlap correction across the image.
-# ───────────────────────────────────────────────────────────────────────────
-
-def compute_delta_lightness(g, b, B_full):
+def intensity_compensation(img1_bgr, img2_bgr, rig, sh_order=3, scale=0.25, sigma_full=15.0,
+                           fit_region="overlap", gain_mode="per_m", reg_per_sample=0.0, taper_deg=10.0):
     """
-    Compute intensity adjustment Δl̃ at all image pixels.  (Eq. 11)
-
-    Args:
-        g      : (n²,) gain values from fit_gains()
-        b      : (n²,) SH coefficients of cam1 (target image)
-        B_full : (M, n²) SH basis at ALL image pixels
-
-    Returns:
-        delta_l : (M,) intensity adjustment at each pixel
+    Target = lens 1 (image I), reference = lens 2 (image I').
+    fit_region: "overlap" (default, ADAPTATION [C2]: b, b' fitted on the overlap Omega, where the two images see the
+                           same scene; fitting over each lens's whole image compares different scene content
+                           and made the ring WORSE on all 6 test shots)
+                "image"   (b, b' over each lens's whole image circle)
+    gain_mode : "per_m" (Eq. 10 as printed) or "coupled" (sum over m inside the norm); numerically identical here.
+    taper_deg : ADAPTATION: fade delta_l to 0 over this many degrees of theta beyond Omega (None = paper, whole image).
+    Returns (I_c uint8 BGR, info dict).
     """
-    # Δl̃ = Σ_m g_m · b_m · Y_m(θ,Φ)
-    # = B_full @ (g * b)   vectorized
-    gain_coeffs = g * b                  # (n²,) elementwise product
-    delta_l     = B_full @ gain_coeffs   # (M,)
-    return delta_l
+    l1, v1, U1, V1 = smooth_lightness(img1_bgr, rig.c1, rig.circle1, scale, sigma_full)
+    l2, v2, U2, V2 = smooth_lightness(img2_bgr, rig.c2, rig.circle2, scale, sigma_full)
 
+    d1 = _sphere_coords_lens1(rig, U1, V1, v1)           # global-frame rays of lens-1 pixels
+    d2 = _sphere_coords_lens2(rig, U2, V2, v2)           # global-frame rays of lens-2 pixels (south pole = lens-2 axis)
 
+    # Omega: lens-1 pixels whose ray is also inside lens 2's image circle (sample density = small-grid pixels)
+    px_in2 = rig.sphere_to_px2(d1)
+    r2 = np.hypot(px_in2[:, 0] - rig.c2[0], px_in2[:, 1] - rig.c2[1])
+    in_omega = (r2 < rig.circle2 - 6)
+    d_om = d1[in_omega]
+    th_om, ph_om = _theta_phi(d_om)
+    B_om = compute_sh_basis(th_om, ph_om, sh_order)
 
-# ───────────────────────────────────────────────────────────────────────────
-# STEP 5 — Apply correction to full image  (Eq. 12)
-#
-#   I_c = |(l̃ + Δl̃) / l̃| · I
-#
-# Multiply each channel by the ratio (l̃ + Δl̃) / l̃
-# This scales all channels equally to preserve color while
-# correcting intensity.
-# ───────────────────────────────────────────────────────────────────────────
+    if fit_region == "image":
+        b = fit_sh(l1[v1], d1, sh_order)
+        bp = fit_sh(l2[v2], d2, sh_order)
+    else:
+        # lens-2 lightness at the same sphere points
+        px2s = (px_in2[in_omega] + 0.5) * scale - 0.5
+        l2_om = map_coordinates(l2, [px2s[:, 1], px2s[:, 0]], order=1, mode="nearest")
+        b = fit_sh(l1[v1][in_omega], d_om, sh_order)
+        bp = fit_sh(l2_om, d_om, sh_order)
 
-def apply_intensity_correction(img_bgr, l_smooth, delta_l_map):
-    """
-    Apply intensity correction to full image.  (Eq. 12)
+    reg = 1.0 + reg_per_sample * len(th_om)               # paper: 1.0.  ADAPTATION when reg_per_sample > 0
+    g = (solve_gains if gain_mode == "per_m" else solve_gains_coupled)(b, bp, B_om, reg)      # Eq. 10
 
-    Args:
-        img_bgr     : (H,W,3) uint8  BGR — original cam1 image
-        l_smooth    : (H,W) float64  — smoothed lightness l̃
-        delta_l_map : (H,W) float64  — Δl̃ correction field
+    # Eq. 11 on every lens-1 pixel of the downsampled grid
+    th1, ph1 = _theta_phi(d1)
+    dl = np.zeros_like(l1)
+    dl[v1] = compute_sh_basis(th1, ph1, sh_order) @ (g * b)
+    if taper_deg:
+        # ADAPTATION (paper applies delta_l over the whole image): the gains are only constrained on Omega, so fade
+        # delta_l to 0 over `taper_deg` degrees of theta towards the lens-1 axis (smoothstep; 1 inside Omega).
+        th_lo = th_om.min()
+        t = np.clip((th1 - (th_lo - np.radians(taper_deg))) / np.radians(taper_deg), 0, 1)
+        w = np.zeros_like(l1); w[v1] = t * t * (3 - 2 * t)
+        dl = dl * w
 
-    Returns:
-        I_c : (H,W,3) uint8 BGR — corrected image
-    """
-    H, W = img_bgr.shape[:2]
+    # Eq. 12  [C4 guards]
+    l_safe = np.maximum(l1, 1.0)
+    ratio_raw = np.abs((l1 + dl) / l_safe)
+    ratio = np.clip(ratio_raw, 0.25, 4.0)
+    ratio[~v1] = 1.0
+    hit = float(np.mean((ratio_raw[v1] < 0.25) | (ratio_raw[v1] > 4.0)))
 
-    # Ratio: (l̃ + Δl̃) / l̃  — clamp l̃ to avoid division by zero
-    l_safe  = np.clip(l_smooth, 1e-6, None)
-    ratio   = np.abs((l_smooth + delta_l_map) / l_safe)   # (H,W)
-    # In apply_intensity_correction()
-    ratio = np.clip(ratio, 0.5, 1.5)   # max ±50% correction, not 3x
-
-    # Apply ratio to each BGR channel
-    img_f   = img_bgr.astype(np.float64)
-    for c in range(3):
-        img_f[:, :, c] *= ratio
-
-    I_c = np.clip(img_f, 0, 255).astype(np.uint8)
-    return I_c
-
-
-
-# ───────────────────────────────────────────────────────────────────────────
-# MAIN FUNCTION — full intensity compensation pipeline
-# ───────────────────────────────────────────────────────────────────────────
-def intensity_compensation(img1_bgr, img2_bgr,
-                           center1, coeffs1,
-                           center2, coeffs2,
-                           mask1, mask2,
-                           sh_order=3,
-                           sample_step=10,
-                           lp_kernel=101):
     H, W = img1_bgr.shape[:2]
+    ratio_full = cv2.resize(ratio.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+    I_c = np.clip(img1_bgr.astype(np.float32) * ratio_full[..., None], 0, 255).astype(np.uint8)
 
-    print("  [1/5] Converting to L*C*h*...")
-    lch1 = srgb_to_lch(img1_bgr)
-    lch2 = srgb_to_lch(img2_bgr)
-
-    print("  [2/5] Low-pass filtering lightness...")
-    l1_smooth, l1_raw = lowpass_lightness(lch1, lp_kernel)
-    l2_smooth, _      = lowpass_lightness(lch2, lp_kernel)
-
-    print("  [3/5] Sampling CORRESPONDING overlap pixels...")
-    # Sample cam1 overlap pixels
-    l1_vals, theta1, phi1, px1 = sample_overlap_pixels(
-        l1_smooth, mask1, center1, coeffs1, sample_step
-    )
-    print(f"    cam1 samples: {len(l1_vals)}")
-
-    # For cam2: corresponding directions = same theta, phi+π
-    from calibration.fisheye_model import project_point
-    phi2_corr   = phi1 + np.pi
-    l2_vals_list = []
-    valid_idx    = []
-
-    for i, (t, p) in enumerate(zip(theta1, phi2_corr)):
-        pt3d = np.array([np.sin(t)*np.cos(p),
-                         np.sin(t)*np.sin(p),
-                         np.cos(t)])
-        px2  = project_point(pt3d, center2, coeffs2)
-        u2, v2 = int(round(px2[0])), int(round(px2[1]))
-        if 0 <= u2 < W and 0 <= v2 < H:
-            l2_vals_list.append(l2_smooth[v2, u2])
-            valid_idx.append(i)
-
-    valid_idx = np.array(valid_idx)
-    l2_vals   = np.array(l2_vals_list)
-    l1_vals   = l1_vals[valid_idx]
-    theta1    = theta1[valid_idx]
-    phi1      = phi1[valid_idx]
-    print(f"    valid corresponding pairs: {len(l1_vals)}")
-
-    print("  [4/5] Fitting SH coefficients and solving gains...")
-    # Both fitted at same sphere locations (theta1, phi1)
-    b,       B_overlap = expand_intensity(l1_vals, theta1, phi1, sh_order)
-    b_prime, _         = expand_intensity(l2_vals, theta1, phi1, sh_order)
-    print(f"    b      : {np.round(b, 3)}")
-    print(f"    b_prime: {np.round(b_prime, 3)}")
-
-    g = fit_gains(b, b_prime, B_overlap)
-    print(f"    gains g: {np.round(g, 4)}")
-
-    print("  [5/5] Applying correction to overlap region only...")
-    # Compute delta only at overlap pixels
-    ys_ov, xs_ov = np.where(mask1 > 0)
-    px_ov        = np.stack([xs_ov, ys_ov], axis=1).astype(np.float64)
-    theta_ov, phi_ov = pixels_to_sphere(px_ov, center1, coeffs1)
-    B_ov         = compute_sh_basis(theta_ov, phi_ov, sh_order)
-    delta_flat   = compute_delta_lightness(g, b, B_ov)
-
-    delta_map = np.zeros((H, W), dtype=np.float64)
-    delta_map[ys_ov, xs_ov] = delta_flat
-
-    # Apply with tight ratio clamp
-    l_safe  = np.clip(l1_smooth, 1e-6, None)
-    ratio   = np.abs((l1_smooth + delta_map) / l_safe)
-    ratio   = np.clip(ratio, 0.5, 1.5)   # max ±50% change
-
-    # Only apply ratio inside overlap mask
-    ratio_map        = np.ones((H, W), dtype=np.float64)
-    ratio_map[ys_ov, xs_ov] = ratio[ys_ov, xs_ov]
-
-    img_f = img1_bgr.astype(np.float64)
-    for c in range(3):
-        img_f[:, :, c] *= ratio_map
-    I_c = np.clip(img_f, 0, 255).astype(np.uint8)
-
-    return I_c, delta_map
+    # diagnostics: lightness disagreement across the overlap, before / predicted / actual
+    px2s = (px_in2[in_omega] + 0.5) * scale - 0.5
+    l2_om = map_coordinates(l2, [px2s[:, 1], px2s[:, 0]], order=1, mode="nearest")
+    l1_om = l1[v1][in_omega]
+    l1c, _, _, _ = smooth_lightness(I_c, rig.c1, rig.circle1, scale, sigma_full)
+    l1c_om = l1c[v1][in_omega]
+    def phi_profile_rms(l_a, l_b, nb=36):
+        bins = np.minimum((ph_om / (2 * np.pi) * nb).astype(int), nb - 1)
+        prof = np.array([np.mean(l_b[bins == k] - l_a[bins == k]) if (bins == k).sum() > 20 else np.nan for k in range(nb)])
+        return float(np.sqrt(np.nanmean(prof ** 2)))
+    info = dict(prof_rms_before=phi_profile_rms(l1_om, l2_om), prof_rms_after=phi_profile_rms(l1c_om, l2_om),
+                b=b, b_ref=bp, g=g, n_omega=int(in_omega.sum()), guard_hit_frac=hit,
+                dl_range=(float(dl[v1].min()), float(dl[v1].max())),
+                ratio_range=(float(ratio[v1].min()), float(ratio[v1].max())),
+                overlap_diff_before=(float((l2_om - l1_om).mean()), float(np.abs(l2_om - l1_om).mean())),
+                overlap_diff_predicted=(float((l2_om - (l1_om + dl[v1][in_omega])).mean()),
+                                        float(np.abs(l2_om - (l1_om + dl[v1][in_omega])).mean())),
+                overlap_diff_after=(float((l2_om - l1c_om).mean()), float(np.abs(l2_om - l1c_om).mean())),
+                ratio_field=ratio, valid=v1, dl_field=dl)
+    return I_c, info
