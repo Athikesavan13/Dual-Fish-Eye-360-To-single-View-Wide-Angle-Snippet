@@ -257,3 +257,23 @@ Shot 876 had a forward residual of 6 px: at the bottom rows the free bottom boun
 image; the clip hid that.  Fix: `inside` mask (source row in [0, H-1]) returned by `inverse_map`, used by `render` to invalidate those pixels, and the
 residual is reported only where a source exists.  The dot test's failures (2.39 px) were two dots 13 px apart inside each other's measuring window (checked
 per dot); the check now enforces a 40 px separation.  Files: stitching/mesh_deformation.py, test_scripts/phase3/check_3e_render.py.
+
+---------------------------------------------------------------------------------------------------
+
+## M12. Stage 3f: Eq. 26 as printed lets the seam ride in the vignetted rims (ADAPTED)
+
+Symptom. check_3f failed its usefulness check: gray difference along the seam 8.05 vs 5.69 for a plain mid-overlap line.  The DP is exact (verified against
+exhaustive search); the cost is the paper's.  Cause: the cost compares gradient energies, which are ~0 in the dark flat rim of BOTH lenses, so the rim is free.
+
+```python
+# first version: any cell seen by both lenses is allowed
+allowed = cv2.erode((vh & E.valid2).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+```
+```python
+# fixed (stitching/seam_carving.py): stay >= 30 px away from the usable edge of both lenses (same margin as the matcher)
+def seam_allowed(E, valid_hat, margin_px=30, erode_px=5):
+    ok = E.core_overlap(margin_px) & valid_hat & E.valid2
+    return cv2.erode(ok.astype(np.uint8), np.ones((erode_px, erode_px), np.uint8)).astype(bool)
+```
+Also: cv2.Sobel does not support BORDER_WRAP (crashed the first run); columns are padded by hand in `edge_energy`.  Files: stitching/seam_carving.py,
+test_scripts/phase3/check_3f_seam.py.

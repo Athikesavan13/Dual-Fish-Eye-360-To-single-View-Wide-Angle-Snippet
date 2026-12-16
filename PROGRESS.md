@@ -212,7 +212,7 @@ LUT vs exact fit: 0.12-0.31 dE.
 | 3c features per patch | done | `test_scripts/phase3/check_3c_features.py` |
 | 3d mesh deformation (Eq. 16-21) | done | `test_scripts/phase3/check_3d_mesh.py` |
 | 3e render warped target | done | `test_scripts/phase3/check_3e_render.py` |
-| 3f seam search (Eq. 26) | - | - |
+| 3f seam search (Eq. 26) | done | `test_scripts/phase3/check_3f_seam.py` |
 | 3g multiband blending | - | - |
 | 3h evaluation | - | - |
 
@@ -338,6 +338,25 @@ source was invalid. Longitude wraps (BORDER_WRAP). About 0.5 s per image.
   not hidden); the first dot test had overlapping measuring windows (check assumption, not code).
 - Remaining after 3e: the doubling is gone but a visible blend seam/ghost can remain from residual parallax (~1.4 px floor) and the lens-rim
   vignetting; 3f seam + 3g multiband address that.
+
+
+### 3f. Seam search (`stitching/seam_carving.py`)
+Eq. 26 for one image (temporal term dropped): e(I) = |dI/dx + dI/dy| (Sobel on blurred gray, columns wrap), cost sum_i (e(I_hat_T(s_i)) - e(I'_T(s_i)))^2 +
+lambda_1 (s_i - s_{i-1})^2 over a closed 8-connected path, one pixel per column (eta = W), solved exactly by dynamic programming over columns for all start rows
+at once with closure enforced (end row within one row of the start). Mask: rows above the seam = target (1), below = reference (0).
+- **ADAPTATION lambda_1 = 2** (not in the text; row changes 804 / 432 / 248 / 113 for lambda_1 0.5 / 2 / 8 / 32 at margin 30; gray difference along the seam is flat
+  5.4-5.6 for lambda_1 2-32, so I took the smallest that is not rough).
+- **ADAPTATION: seam restricted to cells >= 30 px from the usable edge of both lenses.** Finding: the printed Eq. 26 compares gradient energies only, and in the dark flat
+  vignetted rims both images have e ~ 0, so the seam can ride there at no cost although the images differ in brightness. With the rims allowed, the mean gray difference along the
+  seam was 8.05 against 5.69 for a plain mid-overlap line (the check FAILED); with a 30 px margin 5.43, at 60 px 5.20, and at 100 px no closed seam exists (overlap too thin at the
+  sensor-clipped longitudes). Margin 30 chosen for robustness (matches the feature margin), not as the minimum.
+- `python test_scripts/phase3/check_3f_seam.py 6` (all PASS):
+  - DP equals exhaustive search on a 5x6 closed problem (6.5784 both), reported cost equals the recomputed Eq. 26 value; random problems are closed and 8-connected;
+    seam avoids a high-cost block, never uses forbidden cells, row changes fall with lambda_1 (431, 341, 126, 15, 0), mask is binary with one transition per column;
+  - real pairs, 6 shots, 0.3 s each: closed, inside both lenses' validity, mask consistent with validity; Eq. 26 cost 3186 vs 54417 for the mid-line;
+    gray difference along the seam 5.43 vs 5.70 for the mid-line (better in 3 shots, slightly worse in 3: 754, 813, 845).
+- Honest reading: the seam does what Eq. 26 asks (it follows structure: gradient mismatch 17x lower than a straight line) but it is not a large brightness gain over the
+  mid-line; hiding the remaining difference is the job of 3g (multiband blending).
 
 ## 6. Not done
 
