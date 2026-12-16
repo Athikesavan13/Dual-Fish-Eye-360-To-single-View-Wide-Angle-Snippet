@@ -149,3 +149,59 @@ def min_corner_area(mesh, u):
             out.append(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
         return np.stack(out, 1)
     return float((areas(Q) / areas(Q0)).min())          # ratio to the undeformed corner area, same orientation => > 0 unless folded
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stage 3e - texture mapping of the warped target image (paper: "we apply a texture mapping to render the warped target I_hat_T")
+# ---------------------------------------------------------------------------------------------------------------------
+def _disp_at(mesh, u, x, y):
+    """Bilinear (per-patch) interpolation of the vertex displacement u at pixel-index coordinates (x, y): D(x)."""
+    p, _, w = mesh.locate(np.stack([x.ravel(), y.ravel()], 1))
+    uu = u.reshape(-1, 2)[mesh.ids[p]]                                   # (N,4,2); the wrap offset cancels in a displacement
+    return np.einsum("nk,nkc->nc", w, uu).reshape(x.shape + (2,))
+
+
+class WarpMaps:
+    """cv2.remap maps (mx, my) of a warp, the mask of output pixels that HAVE a source pixel, and the fixed-point residual."""
+    def __init__(self, mx, my, inside, resid):
+        self.mx, self.my, self.inside, self.resid = mx, my, inside, resid
+
+
+def inverse_map(mesh, u, scale=4, iters=12):
+    """
+    cv2.remap maps for rendering the warped image: output pixel y takes the source pixel x with x + D(x) = y, found by the fixed-point
+    iteration x <- y - D(x) (converges because the mesh is not folded, |grad D| < 1).  Computed on a grid `scale` times coarser
+    (padded by one sample on every side so the upsampling is exact up to the border) and upsampled: the field is smooth.
+    Output pixels whose source row would fall outside the image (the free bottom boundary pushes content up there) have no
+    source: they are reported in `inside` = False and must be treated as invalid.  resid = max |x + D(x) - y| over the others.
+    """
+    import cv2
+    H, W = mesh.H, mesh.W
+    while W % scale or H % scale:
+        scale -= 1
+    nx, ny = W // scale, H // scale
+    xc = (np.arange(-1, nx + 1) * scale) + (scale - 1) / 2.0
+    yc = (np.arange(-1, ny + 1) * scale) + (scale - 1) / 2.0
+    Y, X = np.meshgrid(yc, xc, indexing="ij")
+    x, y = X.copy(), Y.copy()
+    for _ in range(iters):
+        D = _disp_at(mesh, u, x, y)
+        x, y = X - D[..., 0], Y - D[..., 1]                       # NOT clipped here: the padding samples must stay linear for the upsampling
+    D = _disp_at(mesh, u, x, y)                                    # (the lookup clips y to the image itself)
+    inside_c = ((y >= 0) & (y <= H - 1)).astype(np.uint8)
+    resid = float(np.hypot(x + D[..., 0] - X, y + D[..., 1] - Y)[inside_c == 1].max())
+    def up(a, interp):
+        return cv2.resize(a, ((nx + 2) * scale, (ny + 2) * scale), interpolation=interp)[scale:scale + H, scale:scale + W]
+    mx = up(x.astype(np.float32), cv2.INTER_LINEAR)
+    my = np.clip(up(y.astype(np.float32), cv2.INTER_LINEAR), 0, H - 1)
+    inside = up(inside_c, cv2.INTER_NEAREST).astype(bool)
+    return WarpMaps(mx, my, inside, resid)
+
+
+def render(img, valid, maps, thr=0.999):
+    """Warped target image and its validity mask (source valid and present). Longitude wraps (BORDER_WRAP)."""
+    import cv2
+    out = cv2.remap(img, maps.mx, maps.my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+    vm = (cv2.remap(valid.astype(np.float32), maps.mx, maps.my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP) >= thr) & maps.inside
+    out[~vm] = 0
+    return out, vm

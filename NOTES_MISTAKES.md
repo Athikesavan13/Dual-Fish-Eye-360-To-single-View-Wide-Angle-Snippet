@@ -228,3 +228,32 @@ def find_features(..., erode_px=12, margin_px=30, **kw):
 ```
 Also: the check's "every 30-deg sector has >= 20 matches" assumed uniform scene texture; replaced by "no empty sector" plus "density tracks
 texture" (see PROGRESS.md 3c). Files: stitching/features.py, test_scripts/phase3/check_3c_features.py.
+
+---------------------------------------------------------------------------------------------------
+
+## M10. Stage 3e: the inverse map was wrong at the borders (FIXED)
+
+Symptom. check_3e: identity mesh did not return the image (max diff 13), a pure shift was off by 19, and the seam-jump ratio was 2e7 (columns 0 and 1
+identical).  Cause: the coarse inverse map was upsampled with cv2.resize, which clamps at the border, and y was clipped inside the iteration, which flattens
+the padding samples.
+
+```python
+# first version (stitching/mesh_deformation.py, inverse_map)
+Y, X = np.meshgrid(yc, xc, indexing="ij")                          # coarse grid, no padding
+x, y = X - D[..., 0], np.clip(Y - D[..., 1], 0, H - 1)             # clip inside the iteration
+mx = cv2.resize(x.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+```
+```python
+# fixed: one padding sample per side, no clip until after the upsampling, crop
+xc = (np.arange(-1, nx + 1) * scale) + (scale - 1) / 2.0           # same for yc
+x, y = X - D[..., 0], Y - D[..., 1]
+up = lambda a, i: cv2.resize(a, ((nx + 2) * scale, (ny + 2) * scale), interpolation=i)[scale:scale + H, scale:scale + W]
+my = np.clip(up(y.astype(np.float32), cv2.INTER_LINEAR), 0, H - 1)
+```
+
+## M11. Stage 3e: pixels with no source were treated as if they had one (FIXED), and a test with overlapping windows (check assumption)
+
+Shot 876 had a forward residual of 6 px: at the bottom rows the free bottom boundary pushes content up, so the output pixel needs a source row beyond the
+image; the clip hid that.  Fix: `inside` mask (source row in [0, H-1]) returned by `inverse_map`, used by `render` to invalidate those pixels, and the
+residual is reported only where a source exists.  The dot test's failures (2.39 px) were two dots 13 px apart inside each other's measuring window (checked
+per dot); the check now enforces a 40 px separation.  Files: stitching/mesh_deformation.py, test_scripts/phase3/check_3e_render.py.

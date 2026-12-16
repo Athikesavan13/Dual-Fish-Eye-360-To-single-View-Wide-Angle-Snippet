@@ -211,7 +211,7 @@ LUT vs exact fit: 0.12-0.31 dE.
 | 3b baseline panorama | done | `test_scripts/phase3/check_3b_baseline.py` |
 | 3c features per patch | done | `test_scripts/phase3/check_3c_features.py` |
 | 3d mesh deformation (Eq. 16-21) | done | `test_scripts/phase3/check_3d_mesh.py` |
-| 3e render warped target | - | - |
+| 3e render warped target | done | `test_scripts/phase3/check_3e_render.py` |
 | 3f seam search (Eq. 26) | - | - |
 | 3g multiband blending | - | - |
 | 3h evaluation | - | - |
@@ -317,6 +317,27 @@ deformed vertices with the intensity-weighted centroid's coordinates; E_I = gamm
     45x90: 6.43/0.99, 4.76/1.41, 6.69/2.61. Flat between g2 0.1 and 1; chosen 30x60 and g2 = 1 as the middle (not the minimum of either column).
 - Reading: the ~1.4 px interleaved floor is what a smooth mesh cannot remove (parallax scatter); 4.4 px is the cost of extrapolating into a
   sector without matches (blank wall / saturated lamp in this scene).
+
+
+### 3e. Render the warped target (`stitching/mesh_deformation.py`: `inverse_map`, `render`, `WarpMaps`)
+The vertex field gives the forward map x -> x + D(x) (per-patch bilinear, exactly the interpolation of Eq. 16). cv2.remap needs the inverse,
+found by the fixed-point iteration x <- y - D(x) on a 4x coarser grid (padded by one sample per side) and upsampled. Output pixels whose source row
+would lie outside the image (the free bottom boundary pushes content up by about 8 px there) are returned as invalid (`inside`), as is anything whose
+source was invalid. Longitude wraps (BORDER_WRAP). About 0.5 s per image.
+- `python test_scripts/phase3/check_3e_render.py 6` (all PASS), the same six shots as the 3b baseline:
+  - renderer: identity mesh returns the image exactly (max diff 0); a constant 12.5 px shift equals the direct wrapped shift incl. the seam (0); bright
+    dots land where the vertex field says (max centroid error 0.01 px); inverse converged to 2e-11 px;
+  - **overlap MAD 8.03 -> 4.21** (every shot lower, worst-shot ratio 0.70);
+  - **held-out**: mesh fitted without one 60-deg sector, MAD measured in that sector: improved in 32 of 32 sector-shots;
+  - **independent features re-detected on the warped image** are aligned: median offset 12.7 -> 1.4 px (0.14 deg), 151-416 matches per shot;
+  - no jump across the left/right edge (edge/neighbour column difference 0.73-1.49); mean |u| 1.4 px at theta <= 20 deg vs 11.3 px in the overlap.
+- Visual (check_out/3e_ba.png, anaglyph red = lens 1, cyan = lens 2): before, the lamp edges, wall lines and radiator grille show red/cyan fringes;
+  after they are grey.
+- Mistakes found by this check (see NOTES_MISTAKES.md M10, M11): upsampling clamped at the border and a y-clip inside the iteration broke the
+  identity render (max diff 13 -> 0); the fixed-point residual was 6 px in one shot because of the missing-source pixels at the bottom (now masked,
+  not hidden); the first dot test had overlapping measuring windows (check assumption, not code).
+- Remaining after 3e: the doubling is gone but a visible blend seam/ghost can remain from residual parallax (~1.4 px floor) and the lens-rim
+  vignetting; 3f seam + 3g multiband address that.
 
 ## 6. Not done
 
