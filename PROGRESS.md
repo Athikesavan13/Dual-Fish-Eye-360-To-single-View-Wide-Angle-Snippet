@@ -203,7 +203,7 @@ worse when less regularised). Ring azimuth-profile RMS before -> after (LUT): 72
 781: 6.87 -> 5.71; 813: 3.92 -> 4.11; 845: 4.32 -> 4.72; 876: 3.53 -> 3.38: mixed, 4 of 6 slightly better, 2 worse.
 LUT vs exact fit: 0.12-0.31 dE.
 
-## 5. Step 3: stitching (in progress; one commit per stage, each with a check script)
+## 5. Step 3: stitching (done: 3a-3h, one commit per stage, each with a check script in test_scripts/phase3/)
 
 | Stage | Status | Check script |
 |---|---|---|
@@ -214,7 +214,7 @@ LUT vs exact fit: 0.12-0.31 dE.
 | 3e render warped target | done | `test_scripts/phase3/check_3e_render.py` |
 | 3f seam search (Eq. 26) | done | `test_scripts/phase3/check_3f_seam.py` |
 | 3g multiband blending | done | `test_scripts/phase3/check_3g_blend.py` |
-| 3h evaluation | - | - |
+| 3h pipeline + evaluation | done | `test_scripts/phase3/check_3h_eval.py` |
 
 ### 3a. Equirectangular warp (`stitching/projection.py`)
 `EquirectMaps(rig, width)` precomputes, once per calibration, the source pixel of every panorama cell in each lens, plus
@@ -374,9 +374,31 @@ the rest is copied. (Laplacian pyramids are used here only for blending, not for
     (so what is left is image content); 0.04-0.13% of band pixels leave the inputs' range by more than 12 levels. Level sweep (mean jump, shot 729): 1: 7.14, 3: 5.14, 5: 4.78, 7: 4.79.
 - Visual (check_out/3g_full.png): a clean 360 x 180 panorama, the equator seam is not visible at full-image scale.
 
+
+### 3h. Whole pipeline and evaluation (`stitching/pipeline.py`, `main.py`)
+`stitch_pair(img1, img2, rig, E)` = step 2 photometric correction -> 3a warps -> 3c features -> 3d mesh -> 3e render -> 3f seam -> 3g multiband blend, with timings. Fallbacks, both
+flagged in `info`: fewer than 30 matches -> identity warp; no closed seam inside the allowed region -> the 3b feathered blend. `python main.py lens1.png lens2.png out.png [--calib calib.json]`
+(main.py was empty before).
+- `python test_scripts/phase3/check_3h_eval.py 12` (all PASS; 12 shots, the 3b shots are not all included, so numbers differ slightly from 3e):
+  - **alignment MAD of the sources** (core overlap, gray, sigma 1.5): 7.86 -> 3.81 (52% lower, every shot lower, worst-shot ratio 0.70);
+  - **dispersion index** (variance / mean of that difference; MY DEFINITION, the text I have does not define the paper's "index of dispersion" of Table IV): 27.9 -> 8.95, lower in every
+    shot; shot 865 only 30.2 -> 28.6 (heavy-tailed difference, probably something that moved or a very bright specular object; not investigated);
+  - **independently re-detected features**: median offset 12.7 -> 1.4 px (0.14 deg), worst shot 1.7;
+  - **sharpness retention** in the overlap (Laplacian variance of the output over the mean of the two sources): feathered baseline 0.55 -> final 1.03 (doubled structures and blending of
+    misaligned images lower it);
+  - structure: far (> 100 px) from the seam the panorama is exactly the selected source (max diff 0 over 5.76 M px); no holes (100.00% of covered cells non-black); no jump at the left/right
+    edge (5.38 vs 3.68 neighbouring-column jump); bit-identical on re-run;
+  - fallback: featureless input does not crash (0 features, warp skipped, flagged);
+  - command line: `main.py` on a real pair with the photometric step uncached produces the same panorama (max diff 0), 10 s.
+- Timing per pair on this machine (s): features 0.14, mesh 0.64, render 0.53, seam 0.43, blend 0.43 = 2.2 s for stages 3c-3g; the step-2 photometric correction and the equirectangular warp add about 5 s
+  (CPU, numpy/OpenCV, unoptimised; the paper's Table VI reports milliseconds, I have not compared).
+- Visual (check_out/3h_ba.png, equator crop; baseline top, final bottom): in the baseline the table legs and the grille's horizontal lines are doubled; in the final panorama they are single and sharp.
+- What this does NOT show: (1) everything is on one stand-in dataset with a calibration whose rim (theta 90-105 deg) is an unverified extrapolation; (2) the ~1.4 px feature floor is
+  parallax the smooth mesh cannot remove, objects close to the rig will still ghost; (3) the colour transfer (Eq. 13-15) was gated off in all shots (no real colour cast in this data);
+  (4) no comparison with the paper's numbers (Tables III-VI are not in the text I have) and no video (Eq. 22-25).
+
 ## 6. Not done
 
-- Step 3 stages 3c-3h (see the table in Section 5).
 - Phase 4: temporal consistency for video (Eq. 22-25).
 - `concentric_calibration.py` and `checkerboard.py` are unused (old model).
 - Real-camera `calib.json` (same schema) to replace the dev stand-in.
