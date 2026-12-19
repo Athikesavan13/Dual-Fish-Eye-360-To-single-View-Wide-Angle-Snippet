@@ -92,6 +92,35 @@ The lens model is the paper's Eq. 2: `theta = sum_i a_i (r / R_NORM)^(i-1)` (`r`
    This runs `calibration/calibrate.py` (per-lens Eq. 2 fit + lens-to-lens rotation from same-shot COLMAP poses) and uses the result. The camera ids, folder names and the 3264×3264
    image size are currently fixed in that function — edit `calibrate_from_colmap(...)` defaults for other setups.
 
+### Worked example: Lixel K1 (KB4 calibration)
+
+The Lixel K1 ships `camera_lixel.json` with a KB4 (Kannala-Brandt, 4 coefficients) model per lens: `r = fx * (t + k1 t^3 + k2 t^5 + k3 t^7 + k4 t^9)`, `t` = angle from the axis.
+`KB4_Lixel_to_Polynomial_Json.py` converts it to the Eq. 2 file (`theta = poly(r)`, degree 5) by sampling the KB4 curve and fitting the inverse. Frames are 4000x3000,
+`camera_left_main` = lens 1, `camera_right_main` = lens 2, paired by timestamp (a few ms apart; see `images/index.csv`).
+
+```bash
+D=~/Downloads/areo_outside/01_ingest
+python3 KB4_Lixel_to_Polynomial_Json.py $D/calibration/camera_lixel.json calib_lixel.json
+python3 main.py $D/images/camera_left_main/1796796632.388421.jpg \
+                $D/images/camera_right_main/1796796632.388403.jpg \
+                out_aero --calib calib_lixel.json --up 0 -1 0
+```
+
+**Problem: the stitcher crashed** with `ValueError: zero-size array to reduction operation maximum which has no identity` (in `fisheye_model.r_of_theta`, reached from `rig.overlap_strip`).
+
+**Cause.** The first version of the converter fitted the polynomial only for theta in [0, 90 deg] and wrote `theta_max_rad = pi/2`, `fov_deg = 180`. The stitching works in the ring where both lenses see the
+same scene, i.e. theta > 90 deg. With `theta_max = 90 deg` that ring contains no valid points, so the overlap strip was empty and the projection received an empty array.
+The real lenses see further: the image circle in the JPGs has a radius of about 1560 px, which is roughly 105 deg off-axis (about 210 deg field of view), like the stand-in dataset.
+
+**Fix.** The converter now fits up to `--theta-max-deg` (default **100**) and writes the matching `theta_max_rad`, `fov_deg` and `image_circle_radius` (the radius where the fit ends: 1477 px / 1446 px).
+It also refuses to run if the KB4 curve stops increasing before that angle (`d r / d theta <= 0`). That limit is real: camera_1's curve peaks at about 107 deg, beyond which KB4 is not invertible,
+so do not raise `--theta-max-deg` past about 105. Fit error over [0, 100 deg]: 0.01 deg (lens 1), 0.14 deg (lens 2).
+
+**Second thing to set: `--up 0 -1 0`.** With the default `--up 0 1 0` the panorama came out upside down (floor at the top, people's feet up): the default is for the stand-in rig, and the Lixel is mounted upright.
+
+**Result.** The first frame pair gives an upright 3600x1800 panorama with a clean seam at the middle and at the left/right edge. Checked on one frame pair only.
+The lens-2 pose in `camera_lixel.json` contains a 7.5 cm baseline translation that the stitcher ignores, so nearby objects can show some parallax error at the seam.
+
 ## How it works
 
 | Stage | Code | Paper |
