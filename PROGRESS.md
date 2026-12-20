@@ -449,9 +449,32 @@ every view 1600x1600 and fully valid; exported views equal the library render (m
 and the same panorama.  Run C (--fov 80 --size 800 --ring 4 --tilt 30 --no-faces): 10 views, tilt 30, fx = 400/tan 40.  Run D: unreadable image, --colmap without --images,
 missing calibration file -> exit 1 with a one-line message and no traceback (the last one was a FAIL on the first run: a traceback; fixed in main.py).
 
+## 5b. Lixel K1 data (`areo_outside`, `atrim_morning`): analysis, calibration fix and a trial run (the batch pipeline is NOT done)
+
+Full write-up: [`LIXEL_K1_DATASETS.md`](LIXEL_K1_DATASETS.md).  Mistake entries: NOTES_MISTAKES M17, M18.  Commits: 1cd610a (converter fix + README), db28da0 (docs).
+
+Done:
+* Dataset analysis: 5465 / 805 left-right pairs, 4000x3000; trajectory.tum (10 Hz, IMU frame, metric) covers 5411 / 748 of them; calibration files identical in both datasets; left/right capture offset about 16 us.
+* `KB4_Lixel_to_Polynomial_Json.py` fixed: fit range `--theta-max-deg` (default 100) so the overlap ring exists, monotonicity guard (M17). Fit error 0.01 / 0.14 deg.
+* `main.py` run on real pairs with `--calib calib_lixel.json --up 0 -1 0`: upright panorama, clean seam (looked at on 3 frames).
+* Trial (`trial_cubes/trial.py`, uncommitted): panorama oriented to the IMU frame, 6 faces, rig pose from the trajectory, `cameras.json`.  About 7 s per frame.  Front face looks along the walking
+  direction, operator in the back face, no mirroring; IMU z axis in world 0.89-0.96 agrees with the horizon in the front face.
+
+Check status (honest): there is **no check script** for this part yet. Visual checks on 3 frames only. The front-face-to-motion angle was 18.7 and 28.6 deg on two moving frames: plausible for a handheld
+scanner, not a tight test.  Unverified: IMU axes x forward / y left, TUM quaternion order, direction of `extrinsic_camera_lidar.yaml`.
+
+Decisions: one converted calibration for both datasets; trajectory used as it is; faces = fixed rotations relative to the IMU-aligned rig with one shared translation; only frames with a pose;
+`--every-m` option (default all); the 10 cm IMU-to-camera offset left out by default.
+
+Plan (each step: code, check script, this file, detailed commit): 1 calibration in the repo + camera.yaml guard; 2 pairing/selection; 3 batch driver `make_cubes.py` (resumable);
+4 `rig.json` + rig pose per timestamp; 5 pose check script (walking-direction angle over many frames, consistency of the 6 orientations).
+
+---
+
 ## 6. Not done
 
 - Phase 4: temporal consistency for video (Eq. 22-25).
 - `concentric_calibration.py` and `checkerboard.py` are unused (old model).
 - Real-camera `calib.json` (same schema) to replace the dev stand-in.
 - A test pair with a real colour cast, for Eq. 13-15.
+- Lixel K1 batch pipeline: cube faces + 6 camera poses per timestamp for `areo_outside` and `atrim_morning` (plan in section 5b / LIXEL_K1_DATASETS.md section 9); converter check script.

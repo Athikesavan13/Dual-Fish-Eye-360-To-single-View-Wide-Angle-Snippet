@@ -16,6 +16,8 @@ Index
 | M6 | Eq. 13 used one global M instead of one per query colour | photometric/color_transfer.py | fixed | c044cf4 |
 | M7 | Eq. 5 torsion formula wrong (dead code) | calibration/concentric_calibration.py | not used, left | - |
 | M8 | My own review claims that were wrong | conversation | retracted | - |
+| M17 | KB4 converter fitted theta only to 90 deg: empty overlap ring, stitcher crashed on the Lixel data | KB4_Lixel_to_Polynomial_Json.py | fixed | 1cd610a |
+| M18 | My wrong statements about the Lixel data (left/right offset "17 ms", nearest-time pairing) | conversation | retracted | - |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -376,4 +378,45 @@ chk("B: panorama equals run A's (max 1 grey level, < 0.1% of pixels differ)", ..
 ```
 Other effect of the version change, documented in the README, not a defect: SIFT in OpenCV 5.1 finds different features than in 4.5 (177 vs 166 on shot 806), so the stitched panorama
 differs slightly (mean ~1 grey level); views cut straight from the raw fisheyes agree within 4 levels.  Files: test_scripts/phase3/check_3k_main.py, README.md.
+
+---------------------------------------------------------------------------------------------------
+
+## M17. Lixel K1 data: the KB4 -> polynomial converter stopped at 90 degrees, so the overlap ring was empty (FIXED)
+
+Symptom. `python3 main.py LEFT.jpg RIGHT.jpg out/ --calib KB4toPoly.json` died inside the photometric step:
+`ValueError: zero-size array to reduction operation maximum which has no identity` (calibration/fisheye_model.py `r_of_theta`, called from `rig.overlap_strip`).
+
+Cause. The converter fitted `theta = poly(r)` only for theta in [0, 90 deg] and declared the lens to end there. The stitcher works in the ring where both lenses see the same scene
+(theta > 90 deg); with theta_max = 90 deg that ring has no points, and the projection got an empty array.  The real lenses see further (image circle about 1560 px radius, about 105 deg off-axis).
+Code that caused it (KB4_Lixel_to_Polynomial_Json.py, before the fix):
+```python
+thetas = np.linspace(1e-6, np.pi/2, n)
+...
+"theta_max_rad": float(np.pi / 2),
+"fov_deg": 180.0
+```
+Lines that fixed it (commit 1cd610a, same file):
+```python
+thetas = np.linspace(1e-6, theta_max, n)                       # theta_max from --theta-max-deg, default 100 deg
+dd = 1 + 3*k1*thetas**2 + 5*k2*thetas**4 + 7*k3*thetas**6 + 9*k4*thetas**8
+if dd.min() <= 0:                                              # KB4 curve must still be increasing (camera_1 stops at about 107 deg)
+    raise SystemExit("KB4 curve is not monotonic before theta=... deg; use a smaller --theta-max-deg")
+"theta_max_rad": float(TM), "fov_deg": 2 * args.theta_max_deg
+```
+Result: fit error 0.01 deg (lens 1) and 0.14 deg (lens 2) over [0, 100 deg]; the stitcher runs and the panorama is correct (looked at on 3 frames).
+How it is checked now: only by running main.py on real frame pairs and looking at the panorama; the converter has no check script yet (planned with step 1 in LIXEL_K1_DATASETS.md).
+Related setting, not a code mistake: the default `--up 0 1 0` gives an upside-down panorama for this rig; use `--up 0 -1 0` (see LIXEL_K1_DATASETS.md section 3).
+Files: KB4_Lixel_to_Polynomial_Json.py, README.md (worked example).
+
+---------------------------------------------------------------------------------------------------
+
+## M18. Lixel K1 data: my wrong statements in the conversation (retracted)
+
+* I said the left and right frames were "a few ms" / "about 17 ms" apart. Measured over every pair: the right frame is taken about **16 microseconds** earlier (range 2-47 us). I had misread
+  `...632.388421` vs `...632.388403` (a difference of 0.000018 s). No effect on stitching.
+* I described nearest-timestamp matching of the two cameras. Not needed: both folders have the same number of files in the same order (pair by index, assert the times differ by under 1 ms).
+* I proposed a "panorama at each of 6 cameras". It cannot exist (one physical camera per timestamp); the actual request is one panorama split into 6 faces with 6 camera parameter sets.
+* I first told the user the up direction "is the given value"; it was found by trying both signs and looking at the picture, not derived. It was later cross-checked against IMU gravity and the
+  extrinsics, which agree only under the lidar -> camera reading of the file (the file does not state its direction).
+Details: LIXEL_K1_DATASETS.md sections 1, 3 and 8.
 
