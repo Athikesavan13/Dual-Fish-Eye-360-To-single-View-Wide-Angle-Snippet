@@ -85,7 +85,17 @@ For each kept timestamp: stitch left + right into the panorama, cut it into 6 cu
 * Camera (OpenCV: x right, y down, z forward) vs IMU: camera x = −y_imu, camera y = −z_imu, camera z = +x_imu. World orientation of a face = `R_world_from_imu(t) · P · R_face`.
 * The extrinsics are used **once**, to orient the panorama (`up` = IMU z in the lens-1 frame, `forward` = IMU x); after that the rig pose is the trajectory unchanged.
 * **Left out on purpose:** the ~10 cm offset between IMU and camera (the rig is placed at the IMU position). It can be added as an option.
-* Intrinsics (same for all 6): 90° FOV, 1600 px → fx = fy = 800, cx = cy = 800 (face size not finally decided; 1024 px or JPEG would cut disk use, ~25 GB for `areo_outside` at 1600 px PNG).
+* Intrinsics (same for all 6): 90° FOV, 1600 px → fx = fy = 800, cx = cy = 800 (face size not finally decided; see the disk table below).
+
+Disk use (measured on one trial frame; 6159 frames = 5411 + 748; 155 GB free of 457 GB on 2026-12-20). An earlier estimate of "~25 GB for `areo_outside` at 1600 px PNG" was WRONG
+(it was for a ~1800-frame subset, and understated the per-frame size):
+
+| Face format (6 faces per frame) | MB per frame | `areo_outside` | both datasets | fits in 155 GB? |
+|---|---|---|---|---|
+| PNG 1600 px | 22.0 | 119 GB | 136 GB | barely (leaves ~19 GB); not if the 9.3 MB panorama is kept too (+57 GB) |
+| PNG 1024 px | 10.2 | 55 GB | 63 GB | yes |
+| JPEG q95, 1600 px | 4.4 | 24 GB | 27 GB | yes |
+| JPEG q90, 1600 px | 3.1 | 17 GB | 19 GB | yes |
 
 Proposed layout per timestamp: `cubes/<dataset>/<left timestamp>/{panorama.png, front.png … down.png, cameras.json}`, plus one `rig.json` per dataset (6 fixed rotations, intrinsics).
 
