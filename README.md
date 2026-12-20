@@ -172,6 +172,15 @@ sharpness retained 0.55 (plain feather blend) → 1.03; no holes, no left/right 
   One **correction**: the printed Eq. 17 divides by `|V2−V1|`; for Eq. 18 to reproduce the centroid it must be `|V2−V1|²`.
 * The equirectangular panorama stretches everything away from the horizon sideways (the format, not an error). Use the cube faces / perspective views for undistorted images.
 
+## Documentation index
+
+| File | What it is |
+|---|---|
+| [`README.md`](README.md) | this file: install, quick start, calibration, how it works, limitations |
+| [`PROGRESS.md`](PROGRESS.md) | stage-by-stage build log with the check scripts and their expected results |
+| [`NOTES_MISTAKES.md`](NOTES_MISTAKES.md) | log of mistakes (symptom, cause, fix, commit, how it is checked now) |
+| [`LIXEL_K1_DATASETS.md`](LIXEL_K1_DATASETS.md) | the Lixel K1 recordings: what was captured, the KB4 calibration fix, `--up`, pose design, cube faces + 6 cameras, trial run, plan |
+
 ## Repository guide
 
 ```
