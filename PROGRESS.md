@@ -473,7 +473,7 @@ Plan (each step: code, check script, this file, detailed commit): 1 calibration 
 
 ### 5c. Step 4a: batch converter `make_cubes.py` for the Lixel recordings (implemented, check script ALL PASS)
 
-Files: `make_cubes.py`, `lixel_data.py`, `calibration_data/lixel_k1/`, `test_scripts/phase4/check_4a_cubes.py`.  Full description: LIXEL_K1_DATASETS.md section 11.  NOTES_MISTAKES M19.
+Files: `make_cubes.py`, `lixel_data.py`, `calibration_data/lixel_k1/`, `test_scripts/phase4/check_4a_cubes.py`, `test_scripts/phase4/measure_rim_margin.py` (helper, not a PASS/FAIL check: diagnoses an empty photometric overlap and suggests `rim_margin_px`; README Troubleshooting).  Full description: LIXEL_K1_DATASETS.md section 11.  NOTES_MISTAKES M19.
 Check (`venv/bin/python test_scripts/phase4/check_4a_cubes.py`, ~1 min, 29 checks, all PASS): pair counts 5465 / 805 and 5411 / 748 covered, every uncovered pair before the first pose; `--every-m` thins;
 interpolation exact at a pose and SLERP/linear in between; IMU +x = direction of motion on both whole recordings (median +1.3 / -0.9 deg) and the w,x,y,z order fails (p90 > 150 deg);
 IMU axes orthonormal and within 1 deg of lens-1 +x / -y; 6 face rotations orthonormal looking along IMU +x +y -x -y +z -z; real 4-frame run with 2 workers (6 faces 1600 px, cameras.json,

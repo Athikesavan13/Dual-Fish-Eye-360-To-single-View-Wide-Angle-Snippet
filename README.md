@@ -218,15 +218,21 @@ whenever you start with a new lens.
 ## Repository guide
 
 ```
-main.py                    one-command entry point
+main.py                    one-command entry point (one image pair)
+make_cubes.py              batch converter for whole Lixel K1 recordings: 6 cube faces + 6 camera poses per image pair (see LIXEL_K1_DATASETS.md)
+lixel_data.py              helpers for make_cubes.py: frame pairing, trajectory.tum interpolation, IMU-aligned rig
+KB4_Lixel_to_Polynomial_Json.py   converts the Lixel KB4 calibration to this repo's Eq. 2 calib.json (--theta-max-deg, --rim-margin-px)
+calibration_data/lixel_k1/ the converted Lixel K1 calibration + the vendor files it was made from (provenance, camera.yaml guard)
 calibration/               lens model, rig, COLMAP reader, calibrate_from_colmap
 photometric/               intensity (spherical harmonics) and colour-transfer compensation
 stitching/                 projection, features, mesh, deformation, seam, blending, pipeline, upright, views
 utils/                     colour-space conversion (+ an optional LightGlue matcher, needs PyTorch)
 test_scripts/phase3/       one check script per stage (3a–3k)
+test_scripts/phase4/       check_4a_cubes.py (make_cubes.py, ALL PASS) and measure_rim_margin.py (diagnoses/measures the rim margin of a calibration: see Troubleshooting)
 test_scripts/              earlier checks (calibration, intensity, colour transfer, ...)
 PROGRESS.md                what was built, per stage, with the expected check results
 NOTES_MISTAKES.md          every mistake found while building this, with the causing and the fixing code
+LIXEL_K1_DATASETS.md       the Lixel K1 recordings: what was captured, decisions, pose/cube design, how to run the conversion
 calib.json                 calibration of the stand-in dataset (replace with your camera's)
 ```
 
