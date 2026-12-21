@@ -113,7 +113,12 @@ with an `--every-m` option (default 0 = all; e.g. 0.5 = one frame per 0.5 m of t
 * The IMU z axis in the world frame was 0.95 / 0.96 / 0.89 (rig pitched ~18° from vertical), which agrees with the front face's horizon sitting ~14° above its centre.
 * Angle between the front face and the actual direction of travel: 18.7° and 28.6° on the two frames that moved over 1 m (the third frame hardly moved, so its value is meaningless).
   Plausible for a handheld scanner but **not a tight test**; it needs many frames.
-* **Still unverified:** IMU axes x forward / y left (only "z up" is confirmed by gravity), the TUM quaternion order (`qx qy qz qw` assumed), the direction of the camera extrinsic.
+* **Verified afterwards, from the trajectory alone (no stitching, whole recordings; 2026-12-21):** in the horizontal plane the angle from IMU **+x** to the direction of motion has median **+1.3°**
+  (`areo_outside`, 5287 samples above 0.6 m/s, p10..p90 −5.9..+7.8°) and **−0.9°** (`atrim_morning`, 1887 samples above 0.3 m/s, −8.6..+6.7°); 100% within 30°. So IMU +x is forward, +y is not.
+  The 3-D angle of 15.7° seen first is the pitch: the IMU z axis is tilted 14.9° from the world z (9.3° in `atrim_morning`), which the front-face horizon also showed.
+  The world frame of `trajectory.tum` is gravity-aligned (z range 4.8 m over a 897 m path). Reading the quaternion as w,x,y,z instead of the file's x,y,z,w gives 118° for `areo_outside`:
+  the order `qx qy qz qw` is right. Face check by eye on `atrim_morning` too: operator in the back face, hall ahead in the front face, ceiling in the up face, legs in the down face.
+* **Still unverified:** only the direction of `extrinsic_camera_lidar.yaml` as such (its effect, the panorama orientation, is confirmed by the images), and the ~10 cm IMU-to-camera offset (left out).
 
 ## 8. Mistakes made in this session (kept for honesty)
 
