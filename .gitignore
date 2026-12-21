@@ -241,3 +241,8 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 check_out/
+
+# generated output of trials and conversions (not source)
+out_aero/
+trial_cubes/
+cubes/
