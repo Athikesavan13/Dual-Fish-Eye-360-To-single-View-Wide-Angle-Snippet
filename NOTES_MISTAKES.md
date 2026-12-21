@@ -18,6 +18,7 @@ Index
 | M8 | My own review claims that were wrong | conversation | retracted | - |
 | M17 | KB4 converter fitted theta only to 90 deg: empty overlap ring, stitcher crashed on the Lixel data | KB4_Lixel_to_Polynomial_Json.py | fixed | 1cd610a |
 | M18 | My wrong statements about the Lixel data (left/right offset "17 ms", nearest-time pairing) | conversation | retracted | - |
+| M19 | Trial combined camera-lidar and IMU-lidar extrinsics in inconsistent directions (IMU up/forward off by up to 1.2 deg) | trial_cubes/trial.py | fixed in lixel_data.py | this commit |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -419,4 +420,23 @@ Files: KB4_Lixel_to_Polynomial_Json.py, README.md (worked example).
 * I first told the user the up direction "is the given value"; it was found by trying both signs and looking at the picture, not derived. It was later cross-checked against IMU gravity and the
   extrinsics, which agree only under the lidar -> camera reading of the file (the file does not state its direction).
 Details: LIXEL_K1_DATASETS.md sections 1, 3 and 8.
+
+---------------------------------------------------------------------------------------------------
+
+## M19. Lixel K1 trial: the two extrinsic files were combined in inconsistent directions (FIXED in lixel_data.py)
+
+Symptom. Writing the real converter I recomputed the IMU axes in the lens-1 frame from `extrinsic_camera_lidar.yaml` and `extrinsic_imu_lidar.yaml`: up came out (-0.004, -1.000, -0.008), the trial had (-0.011, -0.9998, -0.017)
+and IMU +x differed by about 1 deg. Both are small, so the trial pictures still looked right, but the trial was inconsistent.
+Cause (trial_cubes/trial.py): one file read as lidar -> camera, the other as imu -> lidar:
+```python
+A = Tcl[:3, :3] @ Til[:3, :3]                       # columns = IMU x,y,z in the lens-1 frame
+```
+Fix (lixel_data.py, commit of step 4a): both files are named "X_lidar" and are read in the same direction (X_target = T X_lidar), so X_cam = Rcl Ril^T X_imu:
+```python
+U, _, Vt = np.linalg.svd(Rcl @ Ril.T)
+```
+Result: IMU +x within 0.96 deg of lens-1 +x, up within 1.03 deg of lens-1 -y (both orthonormal). Note that the files do not state their direction; the check script's whole-recording test
+(IMU +x vs direction of motion: median +1.3 / -0.9 deg) is independent of this and passes.
+How it is checked now: test_scripts/phase4/check_4a_cubes.py, "IMU axes ... orthonormal" and "IMU +x ~ lens-1 +x, up ~ lens-1 -y within 3 deg".
+A check bug of mine in the same script: the midpoint-interpolation test used 1e-9 on a weight of 0.5, but a Unix time of 1.8e9 s resolves only 2.4e-7 s in float64 (weight 0.5000012); the test now compares with the weight the function used.
 

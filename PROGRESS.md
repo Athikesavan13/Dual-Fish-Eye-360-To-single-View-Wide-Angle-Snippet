@@ -471,10 +471,24 @@ Plan (each step: code, check script, this file, detailed commit): 1 calibration 
 
 ---
 
+### 5c. Step 4a: batch converter `make_cubes.py` for the Lixel recordings (implemented, check script ALL PASS)
+
+Files: `make_cubes.py`, `lixel_data.py`, `calibration_data/lixel_k1/`, `test_scripts/phase4/check_4a_cubes.py`.  Full description: LIXEL_K1_DATASETS.md section 11.  NOTES_MISTAKES M19.
+Check (`venv/bin/python test_scripts/phase4/check_4a_cubes.py`, ~1 min, 29 checks, all PASS): pair counts 5465 / 805 and 5411 / 748 covered, every uncovered pair before the first pose; `--every-m` thins;
+interpolation exact at a pose and SLERP/linear in between; IMU +x = direction of motion on both whole recordings (median +1.3 / -0.9 deg) and the w,x,y,z order fails (p90 > 150 deg);
+IMU axes orthonormal and within 1 deg of lens-1 +x / -y; 6 face rotations orthonormal looking along IMU +x +y -x -y +z -z; real 4-frame run with 2 workers (6 faces 1600 px, cameras.json,
+one shared translation, q_world = rig quaternion x fixed rotation, same relative rotations in every frame, 24-line cameras_tum.txt); resume (0 processed, no file touched; stale half-written folder redone);
+calibration guard and bad-folder messages without a traceback.
+Measured on real frames: 28.5 frames/min with 8 workers (24 frames of areo_outside), 1.4 GB per process, 4.4 MB per frame (jpg q95).
+NOT verified: the clock offset between camera and trajectory (`--time-offset`, default 0), the ~10 cm IMU-to-camera lever arm (`--cam-offset`, off), the exact camera-IMU rotation (about 1 deg).
+The full conversion (6159 frames) has not been run yet.
+
+---
+
 ## 6. Not done
 
 - Phase 4: temporal consistency for video (Eq. 22-25).
 - `concentric_calibration.py` and `checkerboard.py` are unused (old model).
 - Real-camera `calib.json` (same schema) to replace the dev stand-in.
 - A test pair with a real colour cast, for Eq. 13-15.
-- Lixel K1 batch pipeline: cube faces + 6 camera poses per timestamp for `areo_outside` and `atrim_morning` (plan in section 5b / LIXEL_K1_DATASETS.md section 9); converter check script.
+- Run the full Lixel K1 conversion (`make_cubes.py`, 6159 frames); measure the camera-to-trajectory clock offset; check script for the KB4 converter.

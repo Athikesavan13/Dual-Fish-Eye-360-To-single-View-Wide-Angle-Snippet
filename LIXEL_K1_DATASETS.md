@@ -1,7 +1,7 @@
 # LIXEL_K1_DATASETS.md — using the Lixel K1 recordings (`areo_outside`, `atrim_morning`) with this stitcher
 
 Working log of the analysis and decisions for turning the two Lixel K1 recordings in `~/Downloads/` into per-timestamp cube faces with camera poses
-(for Gaussian-splat training). **Status: analysis, one fix and one trial run are done; the batch pipeline is NOT implemented yet** (see section 9).
+(for Gaussian-splat training). **Status: the batch converter `make_cubes.py` is implemented and checked (step 4a, section 11); the full conversion has not been run yet.**
 Mistakes made along the way are recorded honestly in section 8.
 
 ## 1. What was captured
@@ -42,9 +42,9 @@ inverse `theta = poly(r)` (paper Eq. 2, degree 5).
   `camera.yaml` with the one the calibration was made from and warns on a mismatch.
 
 ```bash
-D=~/Downloads/areo_outside/01_ingest
-python3 KB4_Lixel_to_Polynomial_Json.py $D/calibration/camera_lixel.json calib_lixel.json
-python3 main.py $D/images/camera_left_main/1796796632.388421.jpg $D/images/camera_right_main/1796796632.388403.jpg out_aero --calib calib_lixel.json --up 0 -1 0
+D="/media/user/f943523f-3c2b-4f8e-9036-d0c2c6bbfc26/Athikesavan Work/datasets/areo_outside/01_ingest"   # moved from ~/Downloads on 2026-12-20
+python3 KB4_Lixel_to_Polynomial_Json.py "$D/calibration/camera_lixel.json" calib_lixel.json
+python3 main.py "$D/images/camera_left_main/1796796632.388421.jpg" "$D/images/camera_right_main/1796796632.388403.jpg" out_aero --calib calib_lixel.json --up 0 -1 0
 ```
 
 ## 3. Which way is up (`--up`)?
@@ -144,3 +144,25 @@ Per the repo convention each step gets its code, a check script, a `PROGRESS.md`
 * Face size / format (1600 px PNG vs smaller or JPEG).
 * Whether to include the ~10 cm IMU-to-camera offset (default: no).
 * Possibly an IMU-gravity-derived `up` instead of the fixed `0 -1 0`.
+
+## 11. Step 4a: the batch converter `make_cubes.py` (implemented, checked)
+
+Files: `make_cubes.py` (driver), `lixel_data.py` (pairs, trajectory, IMU-aligned rig), `calibration_data/lixel_k1/` (calib.json + the vendor files it came from),
+`test_scripts/phase4/check_4a_cubes.py` (check, ~1 min, ALL PASS). Decisions as in sections 5-6: pair by index, only frames inside the trajectory, rig = IMU frame, front = IMU +x,
+6 fixed face rotations, one shared translation, JPEG q95 1600 px / 90 deg, no IMU-to-camera lever arm (`--cam-offset` adds it), `--time-offset` shifts the pose lookup.
+
+Output per dataset (`OUT/<dataset>/`): `rig.json` (6 fixed face rotations, intrinsics, panorama orientation, calibration hash), `frames/<left timestamp>/` (6 faces + `cameras.json`, plus the panorama
+for every 300th frame), `cameras_tum.txt` (`timestamp x y z qx qy qz qw image`, one line per camera), `convert.log`, `failed.txt`.  Resumable (a frame folder is renamed into place only when complete).
+
+Measured: 24 `areo_outside` frames with 8 workers = 28.5 frames/min (so about 3.5 h for all 6159 frames), largest process 1.4 GB, 4.4 MB per frame (about 27 GB in total).
+One correction made while writing it (NOTES_MISTAKES M19): the trial combined the two extrinsic files in inconsistent directions; `lixel_data.imu_axes_in_lens1` reads both the same way
+(up tilted 0.5 deg from lens-1 -y instead of 1.2 deg; IMU +x within 1 deg of lens-1 +x).  The remaining uncertainty of the camera-IMU rotation is about 1 deg (about 14 px in a 1600 px face).
+
+```bash
+# in tmux, from the repo root
+D="/media/user/f943523f-3c2b-4f8e-9036-d0c2c6bbfc26/Athikesavan Work/datasets"
+venv/bin/python make_cubes.py "$D/atrim_morning" /home/user/cubes --workers 10      # 748 frames
+venv/bin/python make_cubes.py "$D/areo_outside"  /home/user/cubes --workers 10      # 5411 frames
+# interrupted? run the same line again: finished frames are skipped
+```
+

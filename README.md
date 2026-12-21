@@ -46,6 +46,11 @@ About 25 s per shot on the CPU-only dev machine (10 s panorama, 12 s fisheye vie
 Useful options: `--fov 90 --size 1600` (view field of view / pixels), `--tilt 45 --ring 6` (fisheye ring), `--width 3600` (panorama width),
 `--up X Y Z`, `--lens1-lon -90`, `--no-faces`, `--no-fisheye`. `python3 main.py -h` lists them all.
 
+### Whole recordings (Lixel K1): `make_cubes.py`
+
+For a handheld scanner recording with a SLAM trajectory (`trajectory.tum`) there is a batch converter that writes, per image pair, the 6 cube faces and 6 camera poses.
+Short form: `venv/bin/python make_cubes.py "<dataset folder>" <output folder> --workers 10`. Details, decisions and the check results: [`LIXEL_K1_DATASETS.md`](LIXEL_K1_DATASETS.md) (section 11).
+
 ### Layout of the panorama
 
 ```
