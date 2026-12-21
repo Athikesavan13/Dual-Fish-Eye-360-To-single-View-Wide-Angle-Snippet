@@ -472,6 +472,7 @@ if prof.size == 0: return float("nan")                                       # p
 ```
 Result: core overlap 348419 cells (was 0), intensity compensation active (n_omega 58094, was 0), the frames that crashed now run. Effect on the pictures is small (1-3 grey levels on the lens-1 side, lens 2 untouched);
 looked at one panorama: no dark band, no brightness step at the lens boundary. Frames written before the fix lack the compensation and must be regenerated (delete the output folder and re-run).
+Step-by-step fix for a new lens: README "Troubleshooting"; measuring tool: test_scripts/phase4/measure_rim_margin.py (prints the suggested margin and says whether the core overlap is empty).
 How it is checked now: check_4a_cubes.py "photometric margin" checks (calibration field, non-empty core overlap, nan on an empty overlap, 3 frames that crashed run with intensity active).
 Lesson: my 4-frame and 24-frame runs only checked "no exception"; the summary of a run must also report whether the photometric step was skipped.  Files: calibration/rig.py, stitching/projection.py,
 stitching/panorama.py, photometric/intensity_model.py, KB4_Lixel_to_Polynomial_Json.py, calibration_data/lixel_k1/calib.json, test_scripts/phase4/check_4a_cubes.py.

@@ -186,6 +186,35 @@ sharpness retained 0.55 (plain feather blend) → 1.03; no holes, no left/right 
 | [`NOTES_MISTAKES.md`](NOTES_MISTAKES.md) | log of mistakes (symptom, cause, fix, commit, how it is checked now) |
 | [`LIXEL_K1_DATASETS.md`](LIXEL_K1_DATASETS.md) | the Lixel K1 recordings: what was captured, the KB4 calibration fix, `--up`, pose design, cube faces + 6 cameras, trial run, plan |
 
+## Troubleshooting
+
+### `AxisError: axis 1 is out of bounds for array of dimension 1`, or photometric correction "skipped" on every frame (new lens / new calibration)
+
+**What you see.** Some frames stop with `numpy.exceptions.AxisError: axis 1 is out of bounds for array of dimension 1`, with a traceback through `stitching/panorama.py` `overlap_profile_rms` (called from
+`photometric_correct`). In a batch run (`make_cubes.py`) these frames end up in `failed.txt`. Worse, frames that do not crash may have had **no exposure compensation at all**: in `photometric_correct`'s info the
+`intensity` entry reads `{'skipped': True, 'n_omega': 0}`. Both have one cause (details: `NOTES_MISTAKES.md` M20).
+
+**Cause.** The photometric fits and the colour gate ignore the vignetted rim of each lens: cells closer than `rim_margin_px` to the usable image edge are dropped. The default is 100 px, tuned for the dev lens. If the overlap
+ring of your lenses is narrow (here 20 degrees, about 10 px per degree at the rim) the margin removes the whole overlap, so there is nothing to fit (skipped) or to measure (`np.array([])` then `.sum(1)` = AxisError).
+
+**How to confirm (1 min).** Run the helper; it needs the calibration and a folder of lens-1 and a folder of lens-2 images:
+```bash
+venv/bin/python test_scripts/phase4/measure_rim_margin.py CALIB.json LEFT_DIR RIGHT_DIR 20
+```
+First line: `core overlap with it = 0 cells  <-- EMPTY` confirms this problem (a healthy calibration shows several hundred thousand cells).
+
+**Fix.**
+1. The same script prints the brightness of each lens by radius, the radius where the rim goes dark, and `Suggested rim_margin_px = N`.
+2. Put `"rim_margin_px": N` at the top level of your `calib.json` (or re-run `KB4_Lixel_to_Polynomial_Json.py ... --rim-margin-px N`). The Lixel K1 value is 45
+   (`calibration_data/lixel_k1/calib.json`). A calibration without the field keeps 100, so existing calibrations behave as before.
+3. Re-run the helper: the core overlap must now be well above 100000 cells. Then re-run the stitching. **Delete output made before the fix** (for `make_cubes.py`: remove `OUT/<dataset>`), because those frames lack the exposure
+   compensation, and failed frames are only redone if you re-run.
+4. Check on a frame that failed before: `photometric_correct(...)` must run without an exception and its `info["intensity"]` must not say `skipped` (n_omega above 500).
+   `test_scripts/phase4/check_4a_cubes.py` has these checks for the Lixel data.
+
+Since the fix, an empty overlap no longer raises: the colour gate returns `nan` and colour transfer is simply not applied. The **intensity step is still skipped silently** when the overlap is empty, so look at the first line of the helper's output
+whenever you start with a new lens.
+
 ## Repository guide
 
 ```

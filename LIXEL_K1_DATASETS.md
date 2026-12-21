@@ -169,4 +169,4 @@ venv/bin/python make_cubes.py "$D/areo_outside"  /home/user/cubes --workers 10  
 **Update after the first real run (NOTES_MISTAKES M20).** The user's tmux run found frames that crashed in the colour gate; the cause also meant the intensity compensation had been silently skipped on every frame.
 Fixed with a per-lens `rim_margin_px` (45 for this lens, measured from the brightness profile: steady to r ~ 1420 px, dark beyond ~ 1440 px; `calibration_data/lixel_k1/calib.json`). Output written before the fix must be deleted
 and regenerated: `rm -rf /home/user/cubes/atrim_morning` and run the command again.
-
+Step-by-step fix and diagnosis for any new lens: README section "Troubleshooting"; helper `test_scripts/phase4/measure_rim_margin.py`.
