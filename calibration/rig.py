@@ -20,6 +20,9 @@ class DualFisheye:
         self.theta_max1 = c["lens1"]["theta_max_rad"]; self.theta_max2 = c["lens2"]["theta_max_rad"]
         self.circle1 = c["lens1"]["image_circle_radius"]; self.circle2 = c["lens2"]["image_circle_radius"]
         self.size = tuple(c["image_size"])
+        # Width (px, from each lens's usable edge) of the vignetted rim that photometric fits and the colour gate must ignore.  A property of the LENS: measured from the
+        # brightness profile (see LIXEL_K1_DATASETS.md); the dev stand-in calibration has no field and keeps 100.  Must be well below the overlap ring width (else the core overlap is empty).
+        self.rim_margin_px = float(c.get("rim_margin_px", 100))
         self.raw = c
 
     # sphere direction d (N,3, global/lens-1 frame) -> pixels in each lens

@@ -11,6 +11,8 @@ DATA_ROOT holds areo_outside/ and atrim_morning/ (default: LIXEL_DATA env var or
     q_world = rig quaternion x the fixed rotation of rig.json; rotation between two faces is the same in every frame; cameras_tum.txt has 24 lines;
     frames before the first pose are not produced
   resume: running the same command again processes 0 frames and changes no file; a stale half-written folder is removed and redone
+  photometric margin (NOTES_MISTAKES M20): Lixel calibration has rim_margin_px 45, its core overlap is not empty, the dev stand-in keeps 100; the colour gate returns nan (not a crash)
+    on an empty overlap; on 3 frames that crashed before the fix the photometric stage runs, intensity compensation is NOT skipped (n_omega > 500) and no exception is raised
   guard: a camera.yaml that differs from the calibration source makes the command exit 1 with a message
 """
 import json, os, shutil, subprocess, sys, tempfile
@@ -110,6 +112,26 @@ victim = f"{out}/frames/{fr[0]}"; shutil.rmtree(victim); os.makedirs(f"{out}/fra
 r3 = subprocess.run(cmd, capture_output=True, text=True)
 chk("stale half-written folder removed and the frame redone", r3.returncode == 0 and "done 1, skipped 3" in r3.stdout and os.path.isfile(f"{victim}/cameras.json")
     and not os.path.exists(f"{out}/frames/.{fr[0]}.tmp"), [l for l in r3.stdout.splitlines() if "finished" in l][-1][:90] if "finished" in r3.stdout else r3.stdout[-150:])
+
+# ---- photometric margin (M20)
+from calibration.rig import DualFisheye
+from stitching.projection import EquirectMaps
+import stitching.panorama as PAN
+rigL = DualFisheye("calibration_data/lixel_k1/calib.json"); EL = EquirectMaps(rigL, 3600)
+chk("Lixel calibration carries rim_margin_px = 45 and the dev stand-in keeps the default 100", rigL.rim_margin_px == 45 and DualFisheye("calib.json").rim_margin_px == 100, f"{rigL.rim_margin_px} / 100")
+n_core = int(EL.core_overlap().sum())
+chk("Lixel core overlap (default margin) is not empty; the old 100 px margin would be", n_core > 100000 and int(EL.core_overlap(100).sum()) == 0, f"{n_core} cells (100 px: {int(EL.core_overlap(100).sum())})")
+z = np.zeros((EL.H, EL.W, 3), np.uint8)
+chk("overlap_profile_rms on an empty overlap returns nan instead of raising", np.isnan(PAN.overlap_profile_rms(z, z, EL, rim_margin_px=100)), "nan")
+IMGD = f"{DS}/01_ingest/images"; ok_ph = True; det = []
+for nm in ("1796794995.272555", "1796795002.068319", "1796795007.165140"):          # frames that raised AxisError in the first real run
+    rr = [x for x in os.listdir(f"{IMGD}/camera_right_main") if abs(float(x[:-4]) - float(nm)) < 1e-3][0]
+    try:
+        _, info = PAN.photometric_correct(cv2.imread(f"{IMGD}/camera_left_main/{nm}.jpg"), cv2.imread(f"{IMGD}/camera_right_main/{rr}"), rigL, EL)
+        ii = info["intensity"]; good = (not ii.get("skipped")) and ii["n_omega"] > 500; ok_ph &= good; det.append(f"{nm[-6:]}: n_omega {ii.get('n_omega')}")
+    except Exception as e:
+        ok_ph = False; det.append(f"{nm[-6:]}: {type(e).__name__}")
+chk("3 frames that crashed before the fix: photometric stage runs, intensity compensation active", ok_ph, "; ".join(det))
 
 # ---- guard
 fake = f"{T}/other.yaml"; open(fake, "w").write("camera_0: {}\n")

@@ -19,6 +19,7 @@ Index
 | M17 | KB4 converter fitted theta only to 90 deg: empty overlap ring, stitcher crashed on the Lixel data | KB4_Lixel_to_Polynomial_Json.py | fixed | 1cd610a |
 | M18 | My wrong statements about the Lixel data (left/right offset "17 ms", nearest-time pairing) | conversation | retracted | - |
 | M19 | Trial combined camera-lidar and IMU-lidar extrinsics in inconsistent directions (IMU up/forward off by up to 1.2 deg) | trial_cubes/trial.py | fixed in lixel_data.py | this commit |
+| M20 | Hard-coded 100 px rim margin: intensity compensation silently skipped on EVERY Lixel frame, colour gate crashed on ~5% (found in the user's first real run) | photometric/intensity_model.py, stitching/panorama.py, projection.py, rig.py | fixed | this commit |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -439,4 +440,39 @@ Result: IMU +x within 0.96 deg of lens-1 +x, up within 1.03 deg of lens-1 -y (bo
 (IMU +x vs direction of motion: median +1.3 / -0.9 deg) is independent of this and passes.
 How it is checked now: test_scripts/phase4/check_4a_cubes.py, "IMU axes ... orthonormal" and "IMU +x ~ lens-1 +x, up ~ lens-1 -y within 3 deg".
 A check bug of mine in the same script: the midpoint-interpolation test used 1e-9 on a weight of 0.5, but a Unix time of 1.8e9 s resolves only 2.4e-7 s in float64 (weight 0.5000012); the test now compares with the weight the function used.
+
+---------------------------------------------------------------------------------------------------
+
+## M20. Lixel K1: a rim margin of 100 px tuned for the dev lens emptied the overlap; photometric step silently off for all frames, colour gate crashed (FIXED; found in the user's first real run)
+
+Symptom. The user ran `make_cubes.py` on `atrim_morning` in tmux. About 5% of frames failed (5 of the first 100) with
+`numpy.exceptions.AxisError: axis 1 is out of bounds for array of dimension 1` in `stitching/panorama.py overlap_profile_rms` (called from `photometric_correct`).
+Reproducing it showed something worse: `E.core_overlap(100)` has **0 cells** for the Lixel lenses, so `intensity_compensation` returned `dict(skipped=True, n_omega=0)` on **every** frame:
+the exposure compensation (Eq. 9-12) was silently off for the whole run (the 4-frame trial and the 24-frame speed test had no error and looked fine, so nothing flagged it).
+Cause. The margin `rim_margin_px=100` (excludes the vignetted lens rim from the photometric fits) was a default in three places, tuned for the dev lens. The Lixel overlap ring is only 20 deg wide
+and a degree at its rim is about 10 px, so 100 px from both lens edges leaves nothing.  Only frames whose colour transfer passed the first gate reached the ring gate, which then did
+`np.array([])` -> `.sum(1)`: that is why only some frames crashed (the README already said this branch never ran on the dev data).
+```python
+def overlap_profile_rms(pa, pb, E, nb=36, sigma_cells=10, rim_margin_px=100):        # panorama.py
+    ...
+    prof = np.array([(la - lb)[b == k].mean(0) for k in range(nb) if (b == k).sum() > 20])   # empty list when the overlap is empty
+    return float(np.sqrt((prof ** 2).sum(1).mean()))                                  # AxisError
+```
+```python
+def intensity_compensation(..., taper_deg=10.0, rim_margin_px=100, min_omega=500):     # intensity_model.py, same default;  def core_overlap(self, rim_margin_px=100)  # projection.py
+```
+Measurement that fixes the value (20 frames per lens, mean luminance by radius): steady out to r ~ 1420 px (theta ~ 95 deg), falling to half or less beyond ~ 1440 px; the calibrated edge is 1477 / 1446 px,
+so about 45 px of margin keeps the fit region in the bright zone.
+Fix (this commit). The margin is a property of the lens: `calib.json` gets an optional `rim_margin_px` (the Lixel converter writes 45 via `--rim-margin-px`); `DualFisheye.rim_margin_px` reads it and
+defaults to 100 when absent, so the dev stand-in is unchanged; the three defaults became `None` = use the rig value; and an empty overlap returns `nan` in the colour gate (so colour transfer is not applied) instead of raising:
+```python
+self.rim_margin_px = float(c.get("rim_margin_px", 100))                      # rig.py
+rim_margin_px = self.rig.rim_margin_px if rim_margin_px is None else rim_margin_px    # projection.py core_overlap
+if prof.size == 0: return float("nan")                                       # panorama.py
+```
+Result: core overlap 348419 cells (was 0), intensity compensation active (n_omega 58094, was 0), the frames that crashed now run. Effect on the pictures is small (1-3 grey levels on the lens-1 side, lens 2 untouched);
+looked at one panorama: no dark band, no brightness step at the lens boundary. Frames written before the fix lack the compensation and must be regenerated (delete the output folder and re-run).
+How it is checked now: check_4a_cubes.py "photometric margin" checks (calibration field, non-empty core overlap, nan on an empty overlap, 3 frames that crashed run with intensity active).
+Lesson: my 4-frame and 24-frame runs only checked "no exception"; the summary of a run must also report whether the photometric step was skipped.  Files: calibration/rig.py, stitching/projection.py,
+stitching/panorama.py, photometric/intensity_model.py, KB4_Lixel_to_Polynomial_Json.py, calibration_data/lixel_k1/calib.json, test_scripts/phase4/check_4a_cubes.py.
 

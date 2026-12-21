@@ -480,6 +480,7 @@ IMU axes orthonormal and within 1 deg of lens-1 +x / -y; 6 face rotations orthon
 one shared translation, q_world = rig quaternion x fixed rotation, same relative rotations in every frame, 24-line cameras_tum.txt); resume (0 processed, no file touched; stale half-written folder redone);
 calibration guard and bad-folder messages without a traceback.
 Measured on real frames: 28.5 frames/min with 8 workers (24 frames of areo_outside), 1.4 GB per process, 4.4 MB per frame (jpg q95).
+First real run (user, tmux): 5 of the first 100 `atrim_morning` frames failed, and the photometric step was off for ALL frames: fixed in NOTES_MISTAKES M20 (per-lens `rim_margin_px`, 45 for the Lixel lens; check_4a gained 4 checks).
 NOT verified: the clock offset between camera and trajectory (`--time-offset`, default 0), the ~10 cm IMU-to-camera lever arm (`--cam-offset`, off), the exact camera-IMU rotation (about 1 deg).
 The full conversion (6159 frames) has not been run yet.
 

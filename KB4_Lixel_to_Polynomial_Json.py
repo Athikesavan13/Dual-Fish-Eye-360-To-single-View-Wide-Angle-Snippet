@@ -28,6 +28,8 @@ def main():
     parser.add_argument("output", help="path to write converted Eq.2 JSON")
     parser.add_argument("--rnorm", type=float, default=1000.0, help="R_NORM value (default 1000)")
     parser.add_argument("--theta-max-deg", type=float, default=100.0, help="fit range = half field of view in degrees; must be >90 so the two lenses overlap (default 100)")
+    parser.add_argument("--rim-margin-px", type=float, default=45.0, help="width (px) of the vignetted lens rim, measured from the brightness profile of Lixel K1 frames "
+                        "(steady to r~1420 px, falls sharply beyond ~1440 px); stitcher photometric fits and colour gate ignore it. Remeasure for another lens (default 45)")
     parser.add_argument("--nsamples", type=int, default=2000, help="fit sample points (default 2000)")
     args = parser.parse_args()
 
@@ -77,6 +79,7 @@ def main():
             "theta_max_rad": float(TM),
             "fov_deg": 2 * args.theta_max_deg
         },
+        "rim_margin_px": args.rim_margin_px,
         "R_rel_lens1_to_lens2": R_rel
     }
 

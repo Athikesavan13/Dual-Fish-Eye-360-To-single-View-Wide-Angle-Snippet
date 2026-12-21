@@ -26,7 +26,7 @@ def feather_weights(E):
     return w.astype(np.float32)
 
 
-def overlap_profile_rms(pa, pb, E, nb=36, sigma_cells=10, rim_margin_px=100):
+def overlap_profile_rms(pa, pb, E, nb=36, sigma_cells=10, rim_margin_px=None):
     """
     Colour disagreement of two panorama strips over the overlap, parallax-robust: smooth both, take the mean Lab difference
     vector per azimuth bin (scene content and the small ring misalignment average out over theta), RMS over bins.
@@ -38,6 +38,8 @@ def overlap_profile_rms(pa, pb, E, nb=36, sigma_cells=10, rim_margin_px=100):
     xx = np.nonzero(ov)[1]
     b = np.minimum((xx / E.W * nb).astype(int), nb - 1)
     prof = np.array([(la - lb)[b == k].mean(0) for k in range(nb) if (b == k).sum() > 20])
+    if prof.size == 0:                       # no usable overlap cells: cannot measure -> nan, so the gate `after <= before` is False and colour transfer is not applied
+        return float("nan")
     return float(np.sqrt((prof ** 2).sum(1).mean()))
 
 

@@ -60,8 +60,9 @@ class EquirectMaps:
     def deg_per_cell(self):
         return 360.0 / self.W
 
-    def core_overlap(self, rim_margin_px=100):
-        """Overlap cells at least rim_margin_px from the usable edge of BOTH lenses (excludes the vignetted rims)."""
+    def core_overlap(self, rim_margin_px=None):
+        """Overlap cells at least rim_margin_px (default: rig.rim_margin_px) from the usable edge of BOTH lenses (excludes the vignetted rims)."""
+        rim_margin_px = self.rig.rim_margin_px if rim_margin_px is None else rim_margin_px
         key = ("core", rim_margin_px)
         if getattr(self, "_core_key", None) != key:
             ys, xs = np.nonzero(self.overlap)
